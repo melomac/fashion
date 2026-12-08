@@ -66,7 +66,7 @@ struct Fashion: ParsableCommand {
         commandName: "fashion",
         abstract: "Compute and match file cryptographic or fuzzy hash digests for threat hunting and binary triage.",
         discussion: copyright,
-        version: "1.8.1",
+        version: "1.8.2",
         subcommands: [
             Hasher.self,
             Thinner.self,
