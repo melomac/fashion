@@ -114,7 +114,7 @@ struct MachO {
         }
 
         // mach_header and mach_header_64 share their leading fields, so the 32-bit struct reads them all.
-        let header = head.withUnsafeBytes { $0.loadUnaligned(as: mach_header.self) }
+        let header = head.loadUnaligned(as: mach_header.self)
         /// `value` in the host's byte order, swapped where the image's is the other.
         func swapped<T: FixedWidthInteger>(_ value: T) -> T {
             layout.swap ? value.byteSwapped : value
@@ -132,7 +132,7 @@ struct MachO {
         self.ncmds = Int(swapped(header.ncmds))
         self.sizeofcmds = Int(swapped(header.sizeofcmds))
         self.flags = swapped(header.flags)
-        self.reserved = layout.is64 ? swapped(head.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: MemoryLayout<mach_header>.size, as: UInt32.self) }) : 0
+        self.reserved = layout.is64 ? swapped(head.loadUnaligned(fromByteOffset: MemoryLayout<mach_header>.size, as: UInt32.self)) : 0
 
         // The header and the load commands in one buffer, as `MachO::MachO` reads them, when the image holds them
         // and they stay under the limit.
@@ -208,7 +208,7 @@ struct MachO {
     /**
      Stream `range` of the image through `consume`; throws when the file no longer holds it.
      */
-    func stream(_ range: Range<Int>, _ consume: (UnsafeRawBufferPointer) throws -> Void) throws {
+    func stream(_ range: Range<Int>, _ consume: (Data) throws -> Void) throws {
         try self.file.stream(self.offset + range.lowerBound ..< self.offset + range.upperBound, consume)
     }
 
@@ -599,13 +599,13 @@ struct MachO {
         return (0 ..< min(Int(declared), (command.data.count - header) / stride)).compactMap { index in
             let entry = command.data.bytes(in: header + index * stride ..< header + (index + 1) * stride)
             let name = String(decoding: entry.prefix(16).prefix { $0 != 0 }, as: UTF8.self)
-            let (offset, size, flags): (UInt64, UInt64, UInt32) = entry.withUnsafeBytes { raw in
-                if wide {
-                    let section = raw.loadUnaligned(as: section_64.self)
-                    return (UInt64(self.sw(section.offset)), self.sw(section.size), self.sw(section.flags))
-                }
-                let section = raw.loadUnaligned(as: section.self)
-                return (UInt64(self.sw(section.offset)), UInt64(self.sw(section.size)), self.sw(section.flags))
+            let (offset, size, flags): (UInt64, UInt64, UInt32)
+            if wide {
+                let section = entry.loadUnaligned(as: section_64.self)
+                (offset, size, flags) = (UInt64(self.sw(section.offset)), self.sw(section.size), self.sw(section.flags))
+            } else {
+                let section = entry.loadUnaligned(as: section.self)
+                (offset, size, flags) = (UInt64(self.sw(section.offset)), UInt64(self.sw(section.size)), self.sw(section.flags))
             }
             return zeroFill.contains(flags & UInt32(SECTION_TYPE)) ? nil : FileRange(name: name, offset: offset, size: size)
         }
@@ -647,7 +647,7 @@ struct MachO {
             return nil
         }
 
-        switch data.withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) }) {
+        switch data.loadUnaligned(as: UInt32.self) {
         case MH_MAGIC_64: return Layout(is64: true, swap: false, headerSize: MemoryLayout<mach_header_64>.size)
         case MH_CIGAM_64: return Layout(is64: true, swap: true, headerSize: MemoryLayout<mach_header_64>.size)
         case MH_MAGIC: return Layout(is64: false, swap: false, headerSize: MemoryLayout<mach_header>.size)
@@ -718,11 +718,9 @@ struct MachO {
 
         /// The command head at `offset`, in the image's byte order.
         func header(at offset: Int) -> CommandHeader {
-            data.withUnsafeBytes { ptr in
-                let cmd = ptr.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
-                let size = ptr.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self)
-                return CommandHeader(cmd: swap ? cmd.byteSwapped : cmd, size: Int(swap ? size.byteSwapped : size))
-            }
+            let cmd = data.loadUnaligned(fromByteOffset: offset, as: UInt32.self)
+            let size = data.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self)
+            return CommandHeader(cmd: swap ? cmd.byteSwapped : cmd, size: Int(swap ? size.byteSwapped : size))
         }
 
         var count = 0
@@ -803,7 +801,7 @@ extension MachO.LoadCommand {
         guard self.data.count >= MemoryLayout<T>.size else {
             return nil
         }
-        return self.data.withUnsafeBytes { $0.loadUnaligned(as: type) }
+        return self.data.loadUnaligned(as: type)
     }
 
     /**
@@ -834,7 +832,7 @@ extension MachO.LoadCommand {
         guard self.data.count >= 12 else {
             return nil
         }
-        let raw = self.data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 8, as: UInt32.self) }
+        let raw = self.data.loadUnaligned(fromByteOffset: 8, as: UInt32.self)
         return Int(swap ? raw.byteSwapped : raw)
     }
 

@@ -466,7 +466,7 @@ struct PackMach {
 
     /// `bytes` quoted, a quote or backslash among them escaped, when they all print; hexadecimal otherwise.
     private static func quoted(_ bytes: [UInt8]) -> String {
-        bytes.allSatisfy { 0x20 ... 0x7e ~= $0 } ? String(decoding: bytes, as: UTF8.self).debugDescription : "0x" + bytes.map { String(format: "%02x", $0) }.joined()
+        bytes.allSatisfy { 0x20 ... 0x7e ~= $0 } ? String(decoding: bytes, as: UTF8.self).debugDescription : "0x" + bytes.hexString
     }
 
     // MARK: - unpack
@@ -568,16 +568,16 @@ struct PackMach {
      */
     private func notes(_ unpacked: Unpacked) -> [String] {
         let methods = unpacked.methods.sorted().map(Self.methodName).joined(separator: ", ")
-        let filters = unpacked.filters.isEmpty ? "no filter" : "filter \(unpacked.filters.sorted().map { String(format: "0x%02x", $0) }.joined(separator: ", "))"
+        let filters = unpacked.filters.isEmpty ? "no filter" : "filter \(unpacked.filters.sorted().map { $0.hex(digits: 2) }.joined(separator: ", "))"
         let header = self.header
         let at = { (offset: Int) in self.image.offset == 0 ? offset.hex : "\(offset.hex) (\((self.image.offset + offset).hex) in the file)" }
         var notes = [
             "\(String(unpacked.count, pluralizing: "byte")) from \(self.image.length), pack header version \(header.version) for format \(header.format), \(methods), \(filters)",
-            "pack header at \(at(self.headerOffset)), \(header.size) bytes: marker \(Self.quoted(header.magic)), version \(header.version), format \(header.format), method \(header.method) (\(Self.methodName(header.method))), level \(header.level), u_adler \(header.uAdler.hex), c_adler \(header.cAdler.hex), u_len \(header.uncompressed), c_len \(header.compressed), u_file_size \(header.uFileSize), filter \(String(format: "0x%02x", header.filter)), cto \(String(format: "0x%02x", header.cto)), n_mru \(header.nMru), checksum \(String(format: "0x%02x", header.checksum)), then overlay_offset \(self.overlayOffset.hex)",
+            "pack header at \(at(self.headerOffset)), \(header.size) bytes: marker \(Self.quoted(header.magic)), version \(header.version), format \(header.format), method \(header.method) (\(Self.methodName(header.method))), level \(header.level), u_adler \(header.uAdler.hex), c_adler \(header.cAdler.hex), u_len \(header.uncompressed), c_len \(header.compressed), u_file_size \(header.uFileSize), filter \(header.filter.hex(digits: 2)), cto \(header.cto.hex(digits: 2)), n_mru \(header.nMru), checksum \(header.checksum.hex(digits: 2)), then overlay_offset \(self.overlayOffset.hex)",
             "l_info at \(at(self.overlayOffset - 12)), p_info at \(at(self.overlayOffset)): p_progid \(unpacked.pInfo.progid.hex), p_filesize \(unpacked.pInfo.fileSize), p_blocksize \(unpacked.pInfo.blocksize.hex); the blocks follow, each after its 12-byte b_info",
         ]
         for (index, block) in unpacked.blocks.enumerated() {
-            let how = block.info.compressed < block.info.uncompressed ? "\(Self.methodName(block.info.method)) (method \(block.info.method)), \(block.info.filter == 0 ? "no filter" : "filter \(String(format: "0x%02x", block.info.filter)), cto \(String(format: "0x%02x", block.info.cto))")" : "stored as is"
+            let how = block.info.compressed < block.info.uncompressed ? "\(Self.methodName(block.info.method)) (method \(block.info.method)), \(block.info.filter == 0 ? "no filter" : "filter \(block.info.filter.hex(digits: 2)), cto \(block.info.cto.hex(digits: 2))")" : "stored as is"
             notes.append("block \(index + 1), b_info at \(at(block.offset)): \(String(block.info.compressed, pluralizing: "packed byte")) at \(at(block.offset + 12)) to \(block.info.uncompressed) at \(block.at.hex) of the image, \(how)")
         }
         if unpacked.blockCount > unpacked.blocks.count {
@@ -600,7 +600,7 @@ struct PackMach {
     /// The word on the image for a modified UPX: its marker, the `key` its filtered blocks are XORed with, or both;
     /// nil for UPX's own. A key of one byte is said in hexadecimal, a longer one as `quoted` has it.
     private func caveat(xor key: [UInt8]) -> String? {
-        let said = key.count == 1 ? "0x\(String(format: "%02x", key[0]))" : Self.quoted(key)
+        let said = key.count == 1 ? key[0].hex(digits: 2) : Self.quoted(key)
         let xor = key.isEmpty ? nil : "its filtered blocks XORed with \(said) before they are unfiltered"
         return switch (self.modified, xor) {
         case (false, nil): nil
@@ -717,7 +717,7 @@ struct PackMach {
         let commands: [Command]
         do {
             var headers = Data(count: first.uncompressed)
-            try headers.withUnsafeMutableBytes { try Self.decompress(self.block(at: blocks + 12, count: first.compressed), count: first.compressed, method: first.method, into: $0) }
+            try Self.decompress(self.block(at: blocks + 12, count: first.compressed), count: first.compressed, method: first.method, into: &headers)
             let packedHeader = try self.image.dataAt(0, count: 16)
             guard headers.prefix(16).elementsEqual(packedHeader.prefix(16)) else {
                 throw UnpackError.cantUnpack("file header corrupted")
@@ -913,7 +913,7 @@ struct PackMach {
         private var counted = 0
 
         /// Sample a filtered block, decompressed and not yet unfiltered.
-        mutating func add(_ block: UnsafeMutableRawBufferPointer) {
+        mutating func add(_ block: Data) {
             if self.head == nil {
                 self.head = Array(block.prefix(2 * Self.longest))
             }
@@ -1111,29 +1111,32 @@ struct PackMach {
             }
             pass.blockCount += 1
             cursor += 12 + info.compressed
-            pass.cAdler = block.prefix(info.compressed).withUnsafeBytes { UInt32(adler32(uLong(pass.cAdler), $0.baseAddress!.assumingMemoryBound(to: Bytef.self), uInt(info.compressed))) }
+            pass.cAdler = Self.adler(block.prefix(info.compressed), from: pass.cAdler)
             if info.compressed < info.uncompressed {
                 pass.methods.insert(info.method)
-                try output.withUnsafeMutableBytes { buffer in
-                    let destination = UnsafeMutableRawBufferPointer(rebasing: buffer[offset ..< offset + info.uncompressed])
-                    try Self.decompress(block, count: info.compressed, method: info.method, into: destination)
-                    if info.filter != 0 {
-                        pass.filtered = true
-                        pass.filters.insert(info.filter)
-                        if pass.key.isEmpty {
-                            pass.sample.add(destination)
-                        } else {
-                            for index in destination.indices {
-                                destination[index] ^= pass.key[index % pass.key.count]
-                            }
+                var unpacked = Data(count: info.uncompressed)
+                try Self.decompress(block, count: info.compressed, method: info.method, into: &unpacked)
+                if info.filter != 0 {
+                    pass.filtered = true
+                    pass.filters.insert(info.filter)
+                    // A filter is undone byte by byte: over an array, each is read and written at a subscript's cost.
+                    var bytes = [UInt8](unpacked)
+                    if pass.key.isEmpty {
+                        pass.sample.add(unpacked)
+                    } else {
+                        for index in bytes.indices {
+                            bytes[index] ^= pass.key[index % pass.key.count]
                         }
-                        try Self.unfilter(destination, id: info.filter, cto: info.cto)
                     }
+                    try Self.unfilter(&bytes, id: info.filter, cto: info.cto)
+                    output.replaceSubrange(offset ..< offset + info.uncompressed, with: bytes)
+                } else {
+                    output.replaceSubrange(offset ..< offset + info.uncompressed, with: unpacked)
                 }
             } else {
                 output.replaceSubrange(offset ..< offset + info.uncompressed, with: block.prefix(info.compressed))
             }
-            let sum = output.withUnsafeBytes { UInt32(adler32(1, $0.baseAddress!.advanced(by: offset).assumingMemoryBound(to: Bytef.self), uInt(info.uncompressed))) }
+            let sum = Self.adler(output.bytes(in: offset ..< offset + info.uncompressed))
             pass.adler = adler32_combine(pass.adler, uLong(sum), info.uncompressed)
             pass.produced += info.uncompressed
             pass.wrote(offset ..< offset + info.uncompressed)
@@ -1242,11 +1245,11 @@ struct PackMach {
         var at = (self.image.is64 ? MemoryLayout<segment_command_64>.size : MemoryLayout<segment_command>.size)
         while at + sectionSize <= segment.cmdsize {
             let section = segment.data.bytes(in: at ..< at + sectionSize)
-            let size = self.image.is64 ? Int(clamping: self.image.sw(section.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 40, as: UInt64.self) })) : Int(self.image.word(section, at: 36))
+            let size = self.image.is64 ? Int(clamping: self.image.sw(section.loadUnaligned(fromByteOffset: 40, as: UInt64.self))) : Int(self.image.word(section, at: 36))
             if size == pointerSize, MachO.field(section.prefix(16), is: "__mod_init_func") {
                 let offset = Int(self.image.word(section, at: self.image.is64 ? 48 : 40))
                 let pointer = try self.read(at: offset, count: pointerSize)
-                return ModInitFunc(offset: offset, pointer: self.image.is64 ? self.image.sw(pointer.withUnsafeBytes { $0.loadUnaligned(as: UInt64.self) }) : UInt64(self.image.word(pointer, at: 0)))
+                return ModInitFunc(offset: offset, pointer: self.image.is64 ? self.image.sw(pointer.loadUnaligned(as: UInt64.self)) : UInt64(self.image.word(pointer, at: 0)))
             }
             at += sectionSize
         }
@@ -1260,13 +1263,20 @@ struct PackMach {
      `destination`, which it must fill: NRV2B, NRV2D and NRV2E by UCL (`UCLBridge`), LZMA by the LZMA SDK
      (`LZMABridge`).
      */
-    private static func decompress(_ data: Data, count: Int, method: UInt8, into destination: UnsafeMutableRawBufferPointer) throws {
-        let decompressed = data.withUnsafeBytes { source in
-            method == 14 ? LZMABridge.decompress(UnsafeRawBufferPointer(rebasing: source.prefix(count)), into: destination) : UCLBridge.decompress(source, count: count, method: method, into: destination) ?? false
-        }
+    private static func decompress(_ data: Data, count: Int, method: UInt8, into destination: inout Data) throws {
+        let decompressed = method == 14 ? LZMABridge.decompress(data.prefix(count), into: &destination) : UCLBridge.decompress(data, count: count, method: method, into: &destination) ?? false
         guard decompressed else {
             throw UnpackError.cantUnpack("compressed data violation")
         }
+    }
+
+    /// zlib's Adler-32 of `data`, carried on from `sum`: 1 starts one.
+    private static func adler(_ data: Data, from sum: UInt32 = 1) -> UInt32 {
+        // Of no buffer at all zlib returns 1, a new sum, whatever the sum so far.
+        guard !data.isEmpty else {
+            return sum
+        }
+        return unsafe data.withUnsafeBytes { unsafe UInt32(adler32(uLong(sum), $0.baseAddress?.assumingMemoryBound(to: Bytef.self), uInt($0.count))) }
     }
 
     // MARK: - Filters (filter_impl.cpp)
@@ -1277,7 +1287,7 @@ struct PackMach {
      conditional branches, which UPX 5.3.0 added), and the PowerPC one (0xd0), the filters its Mach-O packers
      use, each with `cto`, the byte that marks a filtered target.
      */
-    static func unfilter(_ b: UnsafeMutableRawBufferPointer, id: UInt8, cto: UInt8) throws {
+    static func unfilter(_ b: inout [UInt8], id: UInt8, cto: UInt8) throws {
         let length = b.count
         // A block shorter than the filter's `min_buf_len`, or longer than its `max_buf_len`, UPX's `Filter` leaves as it
         // is (`filter.cpp`); its packer writes no filter for such a block, so only a crafted one meets this.
@@ -1296,12 +1306,19 @@ struct PackMach {
         }
         /// The little-endian word at `at`.
         func le32(_ at: Int) -> UInt32 {
-            b.loadUnaligned(fromByteOffset: at, as: UInt32.self).littleEndian
+            UInt32(b[at]) | UInt32(b[at + 1]) << 8 | UInt32(b[at + 2]) << 16 | UInt32(b[at + 3]) << 24
         }
 
         /// The big-endian word at `at`.
         func be32(_ at: Int) -> UInt32 {
-            b.loadUnaligned(fromByteOffset: at, as: UInt32.self).bigEndian
+            UInt32(b[at]) << 24 | UInt32(b[at + 1]) << 16 | UInt32(b[at + 2]) << 8 | UInt32(b[at + 3])
+        }
+
+        /// `word` written at `at`, little-endian unless `bigEndian`.
+        func store(_ word: UInt32, at: Int, bigEndian: Bool = false) {
+            for index in 0 ..< 4 {
+                b[at + index] = UInt8(truncatingIfNeeded: word >> (8 * (bigEndian ? 3 - index : index)))
+            }
         }
         switch id {
         case 0x46, 0x49:
@@ -1313,7 +1330,7 @@ struct PackMach {
                 let isJump = id == 0x49 && lastcall != ic && ic >= 1 && b[ic - 1] == 0x0f && 0x80 ... 0x8f ~= b[ic]
                 if isCall || isJump, b[ic + 1] == cto {
                     let jc = be32(ic + 1)
-                    b.storeBytes(of: (jc &- UInt32(ic) &- 1 &- (UInt32(cto) << 24)).littleEndian, toByteOffset: ic + 1, as: UInt32.self)
+                    store(jc &- UInt32(ic) &- 1 &- (UInt32(cto) << 24), at: ic + 1)
                     ic += 4
                     lastcall = ic + 1
                 }
@@ -1329,7 +1346,7 @@ struct PackMach {
                     let isBranch = id == 0x50 ? (word >> 24) & 0x0f == 0x0b : (word >> 24) & 0x7c == 0x14
                     if isBranch {
                         let target = ((word & mask) &- UInt32(a / 4)) & mask
-                        b.storeBytes(of: ((word & ~mask) | target).littleEndian, toByteOffset: a, as: UInt32.self)
+                        store((word & ~mask) | target, at: a)
                     }
                 }
                 a += 4
@@ -1352,7 +1369,7 @@ struct PackMach {
                 if mask != 0 {
                     let shift = mask.trailingZeroBitCount
                     let target = (((word >> shift) &- UInt32(a / 4)) << shift) & mask
-                    b.storeBytes(of: ((word & ~mask) | target).littleEndian, toByteOffset: a, as: UInt32.self)
+                    store((word & ~mask) | target, at: a)
                 }
                 a += 4
             }
@@ -1366,7 +1383,7 @@ struct PackMach {
                 let word = be32(ic)
                 if word >> 26 == 18, (word >> 22) & 0xf == UInt32(cto) {
                     let jc = word & 0x003f_fffc
-                    b.storeBytes(of: ((word & 0xfc00_0003) | ((jc &- UInt32(ic)) & 0x03ff_fffc)).bigEndian, toByteOffset: ic, as: UInt32.self)
+                    store((word & 0xfc00_0003) | ((jc &- UInt32(ic)) & 0x03ff_fffc), at: ic, bigEndian: true)
                 }
                 ic += 4
             }
@@ -1448,7 +1465,7 @@ extension PackMach {
             }
             /// The 32-bit word `index` bytes in, in the header's byte order.
             func word(_ index: Int, bigEndian: Bool) -> UInt32 {
-                let value = p.dropFirst(index).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+                let value = p.loadUnaligned(fromByteOffset: index, as: UInt32.self)
                 return bigEndian ? value.bigEndian : value.littleEndian
             }
             let (version, format) = (at(4), at(5))
@@ -1522,6 +1539,6 @@ extension PackMach {
 extension MachO {
     /// The 32-bit word at `offset` in `data`, in the image's byte order: UPX's `get_te32`.
     func word(_ data: Data, at offset: Int) -> UInt32 {
-        self.sw(data.dropFirst(offset).withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
+        self.sw(data.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
     }
 }

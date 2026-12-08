@@ -137,9 +137,9 @@ final class File {
      a regular file is refused before it is read.
      */
     init(path: String) throws {
-        let fd = try FileDescriptor.open(path, .readOnly, options: .nonBlocking)
+        let fd = try FileDescriptor.open(FilePath(path), .readOnly, options: .nonBlocking)
         var info = stat()
-        guard fstat(fd.rawValue, &info) == 0 else {
+        guard unsafe fstat(fd.rawValue, &info) == 0 else {
             let error = Errno(rawValue: errno)
             try? fd.close()
             throw error
@@ -188,10 +188,7 @@ final class File {
         } else {
             Data(count: count)
         }
-        let filled = try data.withUnsafeMutableBytes { buffer in
-            try self.read(at: offset, into: buffer)
-        }
-        guard filled == count else {
+        guard try self.read(at: offset, into: &data, range: 0 ..< count) == count else {
             throw self.shortRead()
         }
         return data
@@ -200,22 +197,23 @@ final class File {
     /**
      Stream `range` through `consume` in chunks, the way Security's `CodeDirectory::Builder` reads the code of one
      architecture from the descriptor at its offset. Throws when the file no longer holds the range.
+
+     A chunk is a view of the one buffer every read fills. It is good until `consume` returns: one kept longer is
+     copied when the next read comes.
      */
-    func stream(_ range: Range<Int>, _ consume: (UnsafeRawBufferPointer) throws -> Void) throws {
+    func stream(_ range: Range<Int>, _ consume: (Data) throws -> Void) throws {
         // A buffer the range's size up to a chunk, mapped from the kernel past a page as `read` maps one: a gap of a
         // few bytes between tables, which verify reads by the hundred thousand, costs no map.
         let count = min(Self.chunkSize, range.count)
         var chunk = count > Int(getpagesize()) ? try Self.mapped(count) : Data(count: count)
-        try chunk.withUnsafeMutableBytes { buffer in
-            var offset = range.lowerBound
-            while offset < range.upperBound {
-                let count = min(Self.chunkSize, range.upperBound - offset)
-                guard try self.read(at: offset, into: UnsafeMutableRawBufferPointer(rebasing: buffer[..<count])) == count else {
-                    throw self.shortRead()
-                }
-                try consume(UnsafeRawBufferPointer(rebasing: buffer[..<count]))
-                offset += count
+        var offset = range.lowerBound
+        while offset < range.upperBound {
+            let count = min(Self.chunkSize, range.upperBound - offset)
+            guard try self.read(at: offset, into: &chunk, range: 0 ..< count) == count else {
+                throw self.shortRead()
             }
+            try consume(chunk.prefix(count))
+            offset += count
         }
     }
 
@@ -244,12 +242,12 @@ final class File {
      */
     private static func mapped(_ count: Int) throws -> Data {
         guard
-            let base = mmap(nil, count, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
-            base != MAP_FAILED
+            let base = unsafe mmap(nil, count, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
+            unsafe base != MAP_FAILED
         else {
             throw Errno(rawValue: errno)
         }
-        return Data(bytesNoCopy: base, count: count, deallocator: .unmap)
+        return unsafe Data(bytesNoCopy: base, count: count, deallocator: .unmap)
     }
 
     /**
@@ -261,23 +259,28 @@ final class File {
             return base.shortRead()
         }
         var now = stat()
-        guard stat(self.path, &now) == 0, Inode(dev: now.st_dev, ino: now.st_ino) == self.identity else {
+        guard unsafe stat(self.path, &now) == 0, Inode(dev: now.st_dev, ino: now.st_ino) == self.identity else {
             return .replaced
         }
         return .sizeChanged(opened: self.size, now: Int(now.st_size))
     }
 
     /**
-     Fill `buffer` from `offset`: a single `pread` may return fewer bytes than asked (on a network file system, say), so
-     read until the buffer is full or the file ends. Returns the count read.
+     Fill `range` of `data` from `offset`: a single `pread` may return fewer bytes than asked (on a network file system,
+     say), so read until the range is full or the file ends. Returns the count read.
      */
-    private func read(at offset: Int, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+    private func read(at offset: Int, into data: inout Data, range: Range<Int>) throws -> Int {
         if let edit = self.edit {
-            return try Self.read(edit.pieces, of: edit.base, at: offset, into: buffer)
+            return try Self.read(edit.pieces, of: edit.base, at: offset, into: &data, range: range)
         }
+        // What makes the read below safe: `pread` writes inside the data, whatever range the caller asked for.
+        precondition(range.lowerBound >= 0 && range.upperBound <= data.count)
         var filled = 0
-        while filled < buffer.count {
-            let count = try self.fd.read(fromAbsoluteOffset: Int64(offset + filled), into: UnsafeMutableRawBufferPointer(rebasing: buffer[filled...]))
+        while filled < range.count {
+            let count = try unsafe data.withUnsafeMutableBytes { buffer in
+                let rest = unsafe UnsafeMutableRawBufferPointer(rebasing: buffer[range.lowerBound + filled ..< range.upperBound])
+                return try unsafe self.fd.read(fromAbsoluteOffset: Int64(offset + filled), into: rest)
+            }
             if count == 0 {
                 break
             }
@@ -287,13 +290,13 @@ final class File {
     }
 
     /**
-     Fill `buffer` from `offset` in the file `pieces` make, each from memory, from `base` or with zeros, until the
-     buffer is full, the pieces end, or `base` comes up short. Returns the count read.
+     Fill `range` of `data` from `offset` in the file `pieces` make, each from memory, from `base` or with zeros, until
+     the range is full, the pieces end, or `base` comes up short. Returns the count read.
      */
-    private static func read(_ pieces: [Piece], of base: File, at offset: Int, into buffer: UnsafeMutableRawBufferPointer) throws -> Int {
+    private static func read(_ pieces: [Piece], of base: File, at offset: Int, into data: inout Data, range: Range<Int>) throws -> Int {
         var filled = 0
         var start = 0
-        for piece in pieces where filled < buffer.count {
+        for piece in pieces where filled < range.count {
             defer {
                 start += piece.count
             }
@@ -301,18 +304,18 @@ final class File {
             guard skip < piece.count else {
                 continue
             }
-            let count = min(piece.count - skip, buffer.count - filled)
-            let target = UnsafeMutableRawBufferPointer(rebasing: buffer[filled ..< filled + count])
+            let count = min(piece.count - skip, range.count - filled)
+            let target = range.lowerBound + filled ..< range.lowerBound + filled + count
             switch piece {
-            case let .bytes(data):
-                data.copyBytes(to: target, from: data.startIndex + skip ..< data.startIndex + skip + count)
+            case let .bytes(bytes):
+                data.replaceSubrange(target, with: bytes.bytes(in: skip ..< skip + count))
             case let .range(range):
-                let read = try base.read(at: range.lowerBound + skip, into: target)
+                let read = try base.read(at: range.lowerBound + skip, into: &data, range: target)
                 guard read == count else {
                     return filled + read
                 }
             case .zeros:
-                memset(target.baseAddress!, 0, count)
+                data.resetBytes(in: target)
             }
             filled += count
         }

@@ -14,7 +14,7 @@ final class SymHashTests: XCTestCase {
         for strx in [UInt32(1), 4] {
             data.appendUInt32(strx); data.append(contentsOf: [0x01, 0, 0, 0]); data.appendUInt64(0) // n_type N_EXT
         }
-        let md5 = { (joined: String) in Insecure.MD5.hash(data: Data(joined.utf8)).map { String(format: "%02x", $0) }.joined() }
+        let md5 = { (joined: String) in Insecure.MD5.hash(data: Data(joined.utf8)).hexString }
         XCTAssertEqual(try SymHash.compute(File(data: data), algorithm: .md5, separator: ",", sortSymbols: true).map(\.digest), [md5("_a,_b")])
         XCTAssertEqual(try SymHash.compute(File(data: data), algorithm: .md5, separator: ",", sortSymbols: false).map(\.digest), [md5("_b,_a")])
         XCTAssertEqual(try SymHash.compute(File(data: data), algorithm: .md5, separator: "\n", sortSymbols: true).map(\.digest), [md5("_a\n_b")])
@@ -44,10 +44,8 @@ final class SymHashTests: XCTestCase {
         func table(_ count: Int) -> Data {
             var data = self.makeMachO(symoff: 56, nsyms: UInt32(count), stroff: UInt32(56 + 16 * count), strsize: 1)
             var entries = Data(count: 16 * count)
-            entries.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) in
-                for symbol in 0 ..< count {
-                    raw[16 * symbol + 4] = 1 // N_EXT
-                }
+            for symbol in 0 ..< count {
+                entries[16 * symbol + 4] = 1 // N_EXT
             }
             data.append(entries)
             data.append(0)
@@ -56,7 +54,7 @@ final class SymHashTests: XCTestCase {
         XCTAssertThrowsError(try SymHash.compute(File(data: table(SymHash.maxExternalSymbols + 1)), algorithm: .md5, separator: ",", sortSymbols: true)) { error in
             XCTAssertEqual(error as? ParserError, .tooManyExternalSymbols(limit: SymHash.maxExternalSymbols))
         }
-        let md5 = Insecure.MD5.hash(data: Data(repeating: UInt8(ascii: ","), count: SymHash.maxExternalSymbols - 1)).map { String(format: "%02x", $0) }.joined()
+        let md5 = Insecure.MD5.hash(data: Data(repeating: UInt8(ascii: ","), count: SymHash.maxExternalSymbols - 1)).hexString
         XCTAssertEqual(try SymHash.compute(File(data: table(SymHash.maxExternalSymbols)), algorithm: .md5, separator: ",", sortSymbols: true).map(\.digest), [md5])
     }
 

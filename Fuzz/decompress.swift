@@ -34,7 +34,8 @@ public func fuzzDecompress(_ start: UnsafeRawPointer, _ count: Int) -> CInt {
     }
     let decompressed = method == 14 ? LZMABridge.decompress(data, into: destination) : UCLBridge.decompress(UnsafeRawBufferPointer(source), count: data.count, method: method, into: destination) ?? false
     if decompressed, filter != 0 {
-        try? PackMach.unfilter(destination, id: filter, cto: cto)
+        var block = [UInt8](destination)
+        try? PackMach.unfilter(&block, id: filter, cto: cto)
     }
     return 0
 }

@@ -129,7 +129,7 @@ struct ScanOptions: ParsableArguments {
         }
         // CommandLine.arguments repairs bytes that are not UTF-8 to U+FFFD, which names another path (a name copied
         // raw from an NFS or FAT volume, say): refuse to hash something else.
-        for index in 1 ..< Int(CommandLine.argc) where String(validatingCString: CommandLine.unsafeArgv[index]!) == nil {
+        for index in 1 ..< Int(CommandLine.argc) where unsafe String(validatingCString: CommandLine.unsafeArgv[index]!) == nil {
             throw ValidationError(ScanOptionError.argumentNotUTF8(index))
         }
     }

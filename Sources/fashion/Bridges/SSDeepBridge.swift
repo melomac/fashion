@@ -26,7 +26,7 @@ enum SSDeepBridge {
      Compare two ssdeep signatures. Returns similarity score 0–100.
      */
     static func compare(_ sig1: String, _ sig2: String) -> Int {
-        let score = fuzzy_compare(sig1, sig2)
+        let score = unsafe fuzzy_compare(sig1, sig2)
         return Int(score)
     }
 }
@@ -35,33 +35,37 @@ enum SSDeepBridge {
  A running ssdeep hash, told its length up front as `fuzzy_hash_buf` and `fuzzy_hash_file` do: libfuzzy then skips the
  block sizes it cannot use, and fails the digest when it is fed any other length.
  */
+@safe
 final class SSDeepHasher: ByteHasher {
+    /// libfuzzy's state, which only this hasher holds: made by `init`, freed by `deinit`.
     private let state: OpaquePointer
 
     init(length: Int) throws {
-        guard let state = fuzzy_new() else {
+        guard let state = unsafe fuzzy_new() else {
             throw Errno(rawValue: errno)
         }
-        self.state = state
-        guard fuzzy_set_total_input_length(state, UInt64(length)) == 0 else {
+        unsafe self.state = state
+        guard unsafe fuzzy_set_total_input_length(state, UInt64(length)) == 0 else {
             throw Errno(rawValue: errno)
         }
     }
 
     deinit {
-        fuzzy_free(self.state)
+        unsafe fuzzy_free(self.state)
     }
 
-    func update(_ bytes: UnsafeRawBufferPointer) {
-        // Empty input has no base address, and feeding it nothing yields the "3::" signature.
-        if let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) {
-            _ = fuzzy_update(self.state, base, bytes.count) // only counts and steps: never fails
+    func update(_ bytes: Data) {
+        unsafe bytes.withUnsafeBytes { buffer in
+            // Empty input has no base address, and feeding it nothing yields the "3::" signature.
+            if let base = unsafe buffer.baseAddress?.assumingMemoryBound(to: UInt8.self) {
+                _ = unsafe fuzzy_update(self.state, base, buffer.count) // only counts and steps: never fails
+            }
         }
     }
 
     func finalize() throws -> String? {
         var result = [CChar](repeating: 0, count: SSDeepBridge.resultSize)
-        let status = fuzzy_digest(self.state, &result, 0)
+        let status = unsafe fuzzy_digest(self.state, &result, 0)
         guard status == 0 else {
             throw SSDeepError.fileHashFailed(status: Int(status))
         }

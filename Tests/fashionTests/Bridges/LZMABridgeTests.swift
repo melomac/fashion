@@ -22,9 +22,7 @@ final class LZMABridgeTests: XCTestCase {
     /// `stream` decompressed into `count` bytes: the bridge's verdict, and the bytes when it holds.
     private func decompress(_ stream: Data, count: Int) -> (Bool, Data) {
         var output = Data(count: count)
-        let result = stream.withUnsafeBytes { source in
-            output.withUnsafeMutableBytes { LZMABridge.decompress(source, into: $0) }
-        }
+        let result = LZMABridge.decompress(stream, into: &output)
         return (result, output)
     }
 

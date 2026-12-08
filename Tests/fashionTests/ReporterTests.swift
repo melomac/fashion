@@ -9,12 +9,12 @@ final class ReporterTests: XCTestCase {
     func testPeakFootprintKeepsFreedSpike() throws {
         let before = try XCTUnwrap(Reporter.peakFootprint())
         let size = Int(before) + 16 << 20 // above any earlier peak of the test process
-        guard let pages = mmap(nil, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0), pages != MAP_FAILED else {
+        guard let pages = unsafe mmap(nil, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0), unsafe pages != MAP_FAILED else {
             return XCTFail("mmap of \(size) bytes failed")
         }
 
-        memset(pages, 1, size) // dirty every page, so it counts toward the footprint
-        munmap(pages, size)
+        unsafe memset(pages, 1, size) // dirty every page, so it counts toward the footprint
+        unsafe munmap(pages, size)
 
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(Reporter.peakFootprint()), Int64(size))
     }

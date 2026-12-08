@@ -19,23 +19,36 @@ enum UCLBridge {
      fill; nil for any other method, or data that does not hold. `source` holds `slack` bytes more, which a decoder may
      read and never uses.
      */
+    static func decompress(_ source: Data, count: Int, method: UInt8, into destination: inout Data) -> Bool? {
+        unsafe source.withUnsafeBytes { (source: UnsafeRawBufferPointer) -> Bool? in
+            unsafe destination.withUnsafeMutableBytes { (destination: UnsafeMutableRawBufferPointer) -> Bool? in
+                unsafe self.decompress(source, count: count, method: method, into: destination)
+            }
+        }
+    }
+
+    /**
+     The same over memory: a decoder reads `count` bytes and the slack, which `source` must hold, and writes within
+     `destination`'s count. The decompress fuzz harness calls it on buffers of exactly those sizes, where a byte read
+     or written past either is caught.
+     */
     static func decompress(_ source: UnsafeRawBufferPointer, count: Int, method: UInt8, into destination: UnsafeMutableRawBufferPointer) -> Bool? {
-        precondition(source.count >= count + self.slack, "a block needs \(self.slack) bytes of slack after it")
+        precondition(count >= 0 && source.count >= count + self.slack, "a block needs \(self.slack) bytes of slack after it")
         let decompress: (UnsafePointer<UInt8>?, UInt32, UnsafeMutablePointer<UInt8>?, UnsafeMutablePointer<UInt32>?, UnsafeMutableRawPointer?) -> Int32
         switch method {
-        case 2: decompress = ucl_nrv2b_decompress_safe_le32
-        case 3: decompress = ucl_nrv2b_decompress_safe_8
-        case 4: decompress = ucl_nrv2b_decompress_safe_le16
-        case 5: decompress = ucl_nrv2d_decompress_safe_le32
-        case 6: decompress = ucl_nrv2d_decompress_safe_8
-        case 7: decompress = ucl_nrv2d_decompress_safe_le16
-        case 8: decompress = ucl_nrv2e_decompress_safe_le32
-        case 9: decompress = ucl_nrv2e_decompress_safe_8
-        case 10: decompress = ucl_nrv2e_decompress_safe_le16
+        case 2: unsafe decompress = ucl_nrv2b_decompress_safe_le32
+        case 3: unsafe decompress = ucl_nrv2b_decompress_safe_8
+        case 4: unsafe decompress = ucl_nrv2b_decompress_safe_le16
+        case 5: unsafe decompress = ucl_nrv2d_decompress_safe_le32
+        case 6: unsafe decompress = ucl_nrv2d_decompress_safe_8
+        case 7: unsafe decompress = ucl_nrv2d_decompress_safe_le16
+        case 8: unsafe decompress = ucl_nrv2e_decompress_safe_le32
+        case 9: unsafe decompress = ucl_nrv2e_decompress_safe_8
+        case 10: unsafe decompress = ucl_nrv2e_decompress_safe_le16
         default: return nil
         }
         var length = UInt32(destination.count)
-        let status = decompress(source.bindMemory(to: UInt8.self).baseAddress, UInt32(count), destination.bindMemory(to: UInt8.self).baseAddress, &length, nil)
+        let status = unsafe decompress(source.bindMemory(to: UInt8.self).baseAddress, UInt32(count), destination.bindMemory(to: UInt8.self).baseAddress, &length, nil)
         return status == 0 && length == UInt32(destination.count)
     }
 }

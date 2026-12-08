@@ -263,7 +263,7 @@ final class UnsignerTests: XCTestCase {
         let artifact = directory / "fat_unsigned"
         XCTAssertEqual(try Unsigner.lines(for: file.path, write: false, reporter: reporter).map(\.text), [artifact.path])
         let unsigned = try Data(contentsOf: artifact)
-        XCTAssertEqual(UInt32(bigEndian: unsigned.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self) }), 1, "nfat_arch counts the x86_64 slice alone")
+        XCTAssertEqual(UInt32(bigEndian: unsigned.loadUnaligned(fromByteOffset: 4, as: UInt32.self)), 1, "nfat_arch counts the x86_64 slice alone")
         guard case let .fat(archs) = try Universal.open(path: artifact.path) else {
             return XCTFail("a universal file")
         }
@@ -290,7 +290,8 @@ final class UnsignerTests: XCTestCase {
         _ = try codesign(["-s", "-", signed.path])
         var data = try Data(contentsOf: signed)
         let command = try XCTUnwrap(XCTUnwrap(MachO(File(data: data))).findCommand(UInt32(LC_CODE_SIGNATURE)))
-        data.replaceSubrange(command.data.startIndex + 8 ..< command.data.startIndex + 16, with: withUnsafeBytes(of: (UInt32(0), UInt32(data.count))) { Data($0) }) // dataoff, datasize
+        data.store(UInt32(0), at: command.data.startIndex + 8) // dataoff
+        data.store(UInt32(data.count), at: command.data.startIndex + 12) // datasize
         let file = directory / "inside"
         try data.write(to: file)
         let reporter = Reporter(console: Console())
@@ -314,7 +315,7 @@ final class UnsignerTests: XCTestCase {
             guard case let .bytes(table)? = pieces.first else {
                 throw XCTSkip("no table")
             }
-            return (UInt32(bigEndian: table.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }), table.count)
+            return (UInt32(bigEndian: table.loadUnaligned(as: UInt32.self)), table.count)
         }
         let arch = Universal.Architecture(cpuType: CPU_TYPE_X86_64, cpuSubtype: CPU_SUBTYPE_X86_64_ALL, offset: 0x1000, length: 0x1_0000_0000, align: 12, hidden: false)
         let large = MachOEditor.universal([MachOEditor.Slice(arch: arch, pieces: [.range(0 ..< 0x1_0000_0000)], align: 12)], is64: false)
@@ -331,7 +332,7 @@ final class UnsignerTests: XCTestCase {
         guard case let .bytes(wide)? = both.first else {
             return XCTFail("no table")
         }
-        XCTAssertEqual(UInt32(bigEndian: wide.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 4, as: UInt32.self) }), 2)
+        XCTAssertEqual(UInt32(bigEndian: wide.loadUnaligned(fromByteOffset: 4, as: UInt32.self)), 2)
         XCTAssertEqual(wide.count, 8 + 2 * 32)
     }
 
@@ -382,7 +383,7 @@ final class UnsignerTests: XCTestCase {
                 // What codesign wrote, with the vmsize the program had before it was signed.
                 let command = try XCTUnwrap(XCTUnwrap(MachO(File(data: expected))).findSegment("__LINKEDIT"))
                 let vmsize = try command.data.startIndex + XCTUnwrap(MemoryLayout<segment_command_64>.offset(of: \.vmsize))
-                expected.replaceSubrange(vmsize ..< vmsize + 8, with: withUnsafeBytes(of: linkedit.vmsize.littleEndian) { Data($0) })
+                expected.store(linkedit.vmsize, at: vmsize)
             }
             XCTAssertEqual(unsigned, expected, name)
             XCTAssertEqual(unsigned.count, try Data(contentsOf: oracle).count, name)
@@ -427,7 +428,7 @@ final class UnsignerTests: XCTestCase {
         XCTAssertLessThan(oracle.load(UInt32.self, at: 32 + 36), UInt32(own.filesize), "codesign shrank the LC_SEGMENT one")
         for (name, ncmds) in [("hidden", UInt32(commands.count - 1)), ("none", UInt32(0))] {
             var crafted = data
-            crafted.replaceSubrange(16 ..< 20, with: withUnsafeBytes(of: ncmds.littleEndian) { Data($0) })
+            crafted.store(ncmds, at: 16)
             let file = directory / name
             try crafted.write(to: file)
             XCTAssertNil(try XCTUnwrap(MachO(File(data: crafted))).removingSignature(end: crafted.count), name)

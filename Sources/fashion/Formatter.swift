@@ -19,8 +19,8 @@ enum OutputFormatter {
             return "\(path.prefix)\(paddedDigest)  \(path.escaped)"
         }
         let scoreStr = switch algorithm {
-        case .ssdeep: String(format: "%\(self.ssdeepScoreWidth)ld", score)
-        case .tlsh: String(format: "%\(self.tlshScoreWidth)ld", score)
+        case .ssdeep: String(score).leftPadded(to: self.ssdeepScoreWidth)
+        case .tlsh: String(score).leftPadded(to: self.tlshScoreWidth)
         default: ""
         }
         return "\(path.prefix)\(paddedDigest) \(scoreStr)  \(path.escaped)"

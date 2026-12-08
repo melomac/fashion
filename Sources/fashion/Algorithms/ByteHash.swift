@@ -80,7 +80,7 @@ enum ByteHash: String {
     func digest(_ data: Data, caveat: (String) -> Void = { _ in }) throws -> String? {
         let bytes = data.prefix(self.maximumLength)
         var hasher = try self.hasher(length: bytes.count)
-        bytes.withUnsafeBytes { hasher.update($0) }
+        hasher.update(bytes)
         return try self.finalize(&hasher, length: data.count, caveat: caveat)
     }
 
@@ -185,10 +185,10 @@ struct FanOutHasher {
     /**
      Feed each hasher as many of the bytes as it has yet to take.
      */
-    mutating func update(_ bytes: UnsafeRawBufferPointer) {
+    mutating func update(_ bytes: Data) {
         for index in self.hashers.indices where self.hashers[index].remaining > 0 {
             let count = min(bytes.count, self.hashers[index].remaining)
-            self.hashers[index].hasher.update(UnsafeRawBufferPointer(rebasing: bytes[..<count]))
+            self.hashers[index].hasher.update(bytes.prefix(count))
             self.hashers[index].remaining -= count
         }
     }
@@ -211,7 +211,7 @@ struct FanOutHasher {
  A byte hash in progress: bytes go in as they are read, and the digest comes out once at the end.
  */
 protocol ByteHasher {
-    mutating func update(_ bytes: UnsafeRawBufferPointer)
+    mutating func update(_ bytes: Data)
 
     /**
      The printable digest, or nil when the algorithm makes none for so few bytes, or so little variation (TLSH).
@@ -229,8 +229,8 @@ private struct CryptoHasher<Function: HashFunction>: ByteHasher {
         self.function.update(data: Data(prefix.utf8))
     }
 
-    mutating func update(_ bytes: UnsafeRawBufferPointer) {
-        self.function.update(bufferPointer: bytes)
+    mutating func update(_ bytes: Data) {
+        self.function.update(data: bytes)
     }
 
     func finalize() -> String? {

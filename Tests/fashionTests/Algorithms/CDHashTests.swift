@@ -642,16 +642,16 @@ final class CDHashTests: XCTestCase {
      name. Returns `SecCodeSignerAddSignature`'s status, and the cdhashes when it signed.
      */
     private static func secCodeSigner(_ url: URL, types: [HashType]) throws -> (status: OSStatus, cdhashes: [HashType: String]) {
-        let security = try XCTUnwrap(dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY))
+        let security = try unsafe XCTUnwrap(dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY))
         func function<T>(_ name: String, as _: T.Type) throws -> T {
-            try unsafeBitCast(XCTUnwrap(dlsym(security, name), "Security exports no \(name)"), to: T.self)
+            try unsafe unsafeBitCast(XCTUnwrap(dlsym(security, name), "Security exports no \(name)"), to: T.self)
         }
         func key(_ name: String) throws -> String {
-            try XCTUnwrap(dlsym(security, name), "Security exports no \(name)").assumingMemoryBound(to: CFString.self).pointee as String
+            try unsafe XCTUnwrap(dlsym(security, name), "Security exports no \(name)").assumingMemoryBound(to: CFString.self).pointee as String
         }
 
         var code: SecStaticCode?
-        XCTAssertEqual(SecStaticCodeCreateWithPath(url as CFURL, [], &code), errSecSuccess)
+        XCTAssertEqual(unsafe SecStaticCodeCreateWithPath(url as CFURL, [], &code), errSecSuccess)
         let staticCode = try XCTUnwrap(code)
         let detached = NSMutableData()
         let parameters: [String: Any] = try [
@@ -661,7 +661,7 @@ final class CDHashTests: XCTestCase {
             key("kSecCodeSignerDigestAlgorithm"): types.map { NSNumber(value: $0.rawValue) },
         ]
         var signer: CFTypeRef?
-        XCTAssertEqual(try function("SecCodeSignerCreate", as: SecCodeSignerCreate.self)(parameters as NSDictionary, 0, &signer), errSecSuccess)
+        XCTAssertEqual(try unsafe function("SecCodeSignerCreate", as: SecCodeSignerCreate.self)(parameters as NSDictionary, 0, &signer), errSecSuccess)
         let status = try function("SecCodeSignerAddSignature", as: SecCodeSignerAddSignature.self)(XCTUnwrap(signer), staticCode, 0)
         guard status == errSecSuccess else {
             return (status, [:])
@@ -669,7 +669,7 @@ final class CDHashTests: XCTestCase {
 
         XCTAssertEqual(try function("SecCodeSetDetachedSignature", as: SecCodeSetDetachedSignature.self)(staticCode, detached as CFData, 0), errSecSuccess)
         var information: CFDictionary?
-        XCTAssertEqual(SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information), errSecSuccess)
+        XCTAssertEqual(unsafe SecCodeCopySigningInformation(staticCode, SecCSFlags(rawValue: kSecCSSigningInformation), &information), errSecSuccess)
         let full = try XCTUnwrap((information as? [String: Any])?[key("kSecCodeInfoCdHashesFull")] as? [NSNumber: Data], "no kSecCodeInfoCdHashesFull")
         return try (status, Dictionary(uniqueKeysWithValues: full.map { try (XCTUnwrap(HashType(rawValue: UInt8($0.key.intValue))), $0.value.hexString) }))
     }
@@ -870,8 +870,8 @@ final class CDHashTests: XCTestCase {
         [UInt32(0x7f), UInt32(size - 56)].forEach { filler.appendUInt32($0) }
         filler.append(Data(count: size - 64))
         data.replaceSubrange(at ..< at + size, with: command + filler)
-        let ncmds = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 16, as: UInt32.self) } + 1
-        data.replaceSubrange(16 ..< 20, with: withUnsafeBytes(of: ncmds.littleEndian) { Data($0) })
+        let ncmds = data.loadUnaligned(fromByteOffset: 16, as: UInt32.self) + 1
+        data.store(ncmds, at: 16)
         try data.write(to: dir / "other-abi")
 
         try self.assertAdhocMatchesCodesignDetached(dir / "other-abi")
@@ -891,7 +891,7 @@ final class CDHashTests: XCTestCase {
         let sparse = dir / "sparse"
         try data.write(to: short)
         try data.write(to: sparse)
-        XCTAssertEqual(truncate(sparse.path, off_t(offset) + off_t(size)), 0)
+        XCTAssertEqual(unsafe truncate(sparse.path, off_t(offset) + off_t(size)), 0)
 
         XCTAssertEqual(try CDHash.hash(path: sparse.path, exact: true).hashes, try CDHash.hash(path: short.path).hashes)
         try self.assertAdhocMatchesCodesignDetached(short)
@@ -908,9 +908,9 @@ final class CDHashTests: XCTestCase {
 
         let path = dir / "shrinking"
         try data.write(to: path)
-        XCTAssertEqual(truncate(path.path, off_t(data.count + (1 << 20))), 0)
+        XCTAssertEqual(unsafe truncate(path.path, off_t(data.count + (1 << 20))), 0)
         let file = try File(path: path.path)
-        XCTAssertEqual(truncate(path.path, off_t(data.count)), 0)
+        XCTAssertEqual(unsafe truncate(path.path, off_t(data.count)), 0)
 
         XCTAssertThrowsError(try CDHash.hash(file, path: path.path, exact: true)) { error in
             XCTAssertTrue(error is FileError, "\(error)")
@@ -1009,9 +1009,9 @@ final class CDHashTests: XCTestCase {
         let at = try XCTUnwrap((0 ..< count).map { sections + $0 * MemoryLayout<section_64>.size }.first { at in
             MachO.field(data[at ..< at + 16], is: "__info_plist")
         })
-        let offset = data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: at, as: section_64.self) }.offset
+        let offset = data.loadUnaligned(fromByteOffset: at, as: section_64.self).offset
         let sizeAt = at + MemoryLayout<section_64>.offset(of: \.size)!
-        data.replaceSubrange(sizeAt ..< sizeAt + 8, with: withUnsafeBytes(of: declaredSize.littleEndian) { Data($0) })
+        data.store(declaredSize, at: sizeAt)
         return (data, Int(offset))
     }
 

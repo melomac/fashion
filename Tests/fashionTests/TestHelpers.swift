@@ -266,9 +266,9 @@ func xarArchive(toc: Data, size: Int, trailer: Data = Data()) -> Data {
 func deflate(_ data: Data, level: Int32 = Z_DEFAULT_COMPRESSION) -> Data {
     var length = compressBound(uLong(data.count))
     var compressed = Data(count: Int(length))
-    let status = data.withUnsafeBytes { source in
-        compressed.withUnsafeMutableBytes { destination in
-            compress2(destination.baseAddress!.assumingMemoryBound(to: Bytef.self), &length, source.baseAddress?.assumingMemoryBound(to: Bytef.self), uLong(data.count), level)
+    let status = unsafe data.withUnsafeBytes { (source: UnsafeRawBufferPointer) -> Int32 in
+        unsafe compressed.withUnsafeMutableBytes { (destination: UnsafeMutableRawBufferPointer) -> Int32 in
+            unsafe compress2(destination.baseAddress!.assumingMemoryBound(to: Bytef.self), &length, source.baseAddress?.assumingMemoryBound(to: Bytef.self), uLong(data.count), level)
         }
     }
     XCTAssertEqual(status, Z_OK)
@@ -311,19 +311,36 @@ extension Data {
     }
 
     mutating func appendUInt32BE(_ value: UInt32) {
-        self.appendRaw(value.bigEndian)
+        self.appendBigEndian(value)
     }
 
     mutating func appendInt32BE(_ value: Int32) {
-        self.appendRaw(value.bigEndian)
+        self.appendBigEndian(value)
     }
 
     mutating func appendUInt64BE(_ value: UInt64) {
-        self.appendRaw(value.bigEndian)
+        self.appendBigEndian(value)
     }
 
     private mutating func appendRaw(_ value: some FixedWidthInteger) {
-        Swift.withUnsafeBytes(of: value) { self.append(contentsOf: $0) }
+        self.append(contentsOf: value.littleEndianBytes)
+    }
+}
+
+extension FixedWidthInteger {
+    /// The number's bytes, the least significant first.
+    var littleEndianBytes: [UInt8] {
+        (0 ..< Self.bitWidth / 8).map { UInt8(truncatingIfNeeded: self >> ($0 * 8)) }
+    }
+}
+
+/// zlib's Adler-32 of `data`, carried on from `sum`.
+func adler32(of data: Data, from sum: UInt32 = 1) -> UInt32 {
+    guard !data.isEmpty else {
+        return sum
+    }
+    return unsafe data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> UInt32 in
+        unsafe UInt32(adler32(uLong(sum), buffer.baseAddress?.assumingMemoryBound(to: Bytef.self), uInt(buffer.count)))
     }
 }
 
@@ -454,10 +471,10 @@ func usageError(_ arguments: [String]) -> String? {
 /// A 64-bit thin image `data` with `command` appended to its load commands, counted in: the header pad must hold it.
 func appending(_ command: Data, to data: Data) -> Data {
     var data = data
-    let (ncmds, sizeofcmds) = data.withUnsafeBytes { ($0.loadUnaligned(fromByteOffset: 16, as: UInt32.self), $0.loadUnaligned(fromByteOffset: 20, as: UInt32.self)) }
+    let (ncmds, sizeofcmds) = (data.load(UInt32.self, at: 16), data.load(UInt32.self, at: 20))
     data.replaceSubrange(32 + Int(sizeofcmds) ..< 32 + Int(sizeofcmds) + command.count, with: command)
-    data.replaceSubrange(16 ..< 20, with: withUnsafeBytes(of: (ncmds + 1).littleEndian) { Data($0) })
-    data.replaceSubrange(20 ..< 24, with: withUnsafeBytes(of: (sizeofcmds + UInt32(command.count)).littleEndian) { Data($0) })
+    data.store(ncmds + 1, at: 16)
+    data.store(sizeofcmds + UInt32(command.count), at: 20)
     return data
 }
 
@@ -641,26 +658,25 @@ func upxExecutable() throws -> String {
 /// Little-endian integers in place, for the tests that edit a header's field.
 extension Data {
     /// `value` stored little-endian at `offset`, over the bytes there.
-    mutating func store<T: FixedWidthInteger>(_ value: T, at offset: Int) {
-        Swift.withUnsafeBytes(of: value.littleEndian) { self.replaceSubrange(offset ..< offset + MemoryLayout<T>.size, with: $0) }
+    mutating func store(_ value: some FixedWidthInteger, at offset: Int) {
+        let bytes = value.littleEndianBytes
+        self.replaceSubrange(offset ..< offset + bytes.count, with: bytes)
     }
 
     /// The little-endian integer at `offset`.
-    func load<T: FixedWidthInteger>(_: T.Type, at offset: Int) -> T {
-        T(littleEndian: self.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: offset, as: T.self) })
+    func load<T: FixedWidthInteger & BitwiseCopyable>(_: T.Type, at offset: Int) -> T {
+        T(littleEndian: self.loadUnaligned(fromByteOffset: offset, as: T.self))
     }
 }
 
 /// The process's resident memory in bytes, for a test that a refusal came before an allocation.
 func residentBytes() -> Int {
-    var info = mach_task_basic_info()
-    var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
-    let status = withUnsafeMutablePointer(to: &info) {
-        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
-            task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
-        }
+    var info = Data(count: MemoryLayout<mach_task_basic_info>.size)
+    var count = mach_msg_type_number_t(info.count / MemoryLayout<natural_t>.size)
+    let status = unsafe info.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> kern_return_t in
+        unsafe task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), buffer.baseAddress?.assumingMemoryBound(to: integer_t.self), &count)
     }
-    return status == KERN_SUCCESS ? Int(info.resident_size) : 0
+    return status == KERN_SUCCESS ? Int(info.loadUnaligned(as: mach_task_basic_info.self).resident_size) : 0
 }
 
 /**
@@ -713,7 +729,9 @@ extension DER {
         if content.count < 0x80 {
             encoded.append(UInt8(content.count))
         } else {
-            let bytes = withUnsafeBytes(of: UInt32(content.count).bigEndian) { Data($0) }.drop { $0 == 0 }
+            var length = Data()
+            length.appendBigEndian(UInt32(content.count))
+            let bytes = length.drop { $0 == 0 }
             encoded.append(0x80 | UInt8(bytes.count))
             encoded.append(contentsOf: bytes)
         }

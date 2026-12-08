@@ -504,7 +504,7 @@ final class RunnerTests: XCTestCase {
             try? FileManager.default.removeItem(at: url)
         }
         // Sparse: the slice past its Mach-O header reads back as zeros, without taking memory or disk here.
-        XCTAssertEqual(truncate(url.path, off_t(64 + size)), 0)
+        XCTAssertEqual(unsafe truncate(url.path, off_t(64 + size)), 0)
 
         XCTAssertEqual(try self.run(url, slices: true), 0)
         // A copy alone would reach `size`; hashing in place adds far less than the 64 MiB above `before`.
@@ -526,7 +526,7 @@ final class RunnerConcurrencyTests: XCTestCase {
      */
     private func piped(_ fd: Int32, _ body: () throws -> Void) throws -> [String] {
         var ends: [Int32] = [-1, -1]
-        XCTAssertEqual(Darwin.pipe(&ends), 0)
+        XCTAssertEqual(unsafe Darwin.pipe(&ends), 0)
         let (readEnd, writeEnd) = (ends[0], ends[1])
         let collected = OSAllocatedUnfairLock(initialState: Data())
         let reading = self.collect(readEnd, into: collected)
@@ -555,11 +555,11 @@ final class RunnerConcurrencyTests: XCTestCase {
             var drawn = ContinuousClock.now
             while true {
                 // 0 at the end of a pipe, -1 (EIO) once a pty's last slave descriptor is closed.
-                let count = Darwin.read(fd, &buffer, buffer.count)
+                let count = unsafe Darwin.read(fd, &buffer, buffer.count)
                 guard count > 0 else {
                     break
                 }
-                let chunk = Data(bytes: buffer, count: count)
+                let chunk = Data(buffer.prefix(count))
                 collected.withLock { $0.append(chunk) }
                 if pause > 0, ContinuousClock.now - drawn >= .milliseconds(16) {
                     let deadline = ContinuousClock.now + .microseconds(Int(pause))
@@ -580,10 +580,10 @@ final class RunnerConcurrencyTests: XCTestCase {
      */
     private func terminal(_ fds: [Int32], pause: useconds_t = 0, _ body: () throws -> Void) throws -> [String] {
         let master = posix_openpt(O_RDWR | O_NOCTTY)
-        guard master != -1, grantpt(master) == 0, unlockpt(master) == 0, let name = ptsname(master) else {
+        guard master != -1, grantpt(master) == 0, unlockpt(master) == 0, let name = unsafe ptsname(master) else {
             throw Errno(rawValue: errno)
         }
-        let slave = open(String(cString: name), O_RDWR | O_NOCTTY)
+        let slave = unsafe open(String(cString: name), O_RDWR | O_NOCTTY)
         guard slave != -1 else {
             close(master)
             throw Errno(rawValue: errno)

@@ -142,7 +142,7 @@ enum Universal {
             return .thin(image)
         }
 
-        switch head.withUnsafeBytes({ $0.loadUnaligned(as: UInt32.self) }) {
+        switch head.loadUnaligned(as: UInt32.self) {
         case FAT_MAGIC, FAT_CIGAM:
             return try self.parseFat(file, head: head, is64: false, counting: counts)
         case FAT_MAGIC_64, FAT_CIGAM_64:
@@ -164,8 +164,8 @@ enum Universal {
      A slice the OS cannot name (newer than the OS, or legacy `ppc64`) takes its name from `fallbackArchName`.
      */
     static func archName(cpuType: cpu_type_t, cpuSubtype: cpu_subtype_t) -> String {
-        if let name = macho_arch_name_for_cpu_type(cpuType, cpuSubtype) {
-            return String(cString: name)
+        if let name = unsafe macho_arch_name_for_cpu_type(cpuType, cpuSubtype) {
+            return unsafe String(cString: name)
         }
 
         return self.fallbackArchName(cpuType: cpuType, cpuSubtype: cpuSubtype)
@@ -288,9 +288,7 @@ enum Universal {
     }
 
     private static func parseFat(_ file: File, head: Data, is64: Bool, counting counts: ClosedRange<UInt32>) throws -> Universal {
-        let nfatArch: UInt32 = head.withUnsafeBytes { ptr in
-            UInt32(bigEndian: ptr.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
-        }
+        let nfatArch = UInt32(bigEndian: head.loadUnaligned(fromByteOffset: 4, as: UInt32.self))
 
         guard counts ~= nfatArch else {
             return .notMachO
@@ -310,63 +308,61 @@ enum Universal {
         let read = tableSize + (extra ? entrySize : 0)
         let table = read <= head.count ? head : try file.read(at: 0, count: read)
 
-        return try table.withUnsafeBytes { ptr in
-            var archs: [Architecture] = []
-            var hiddenRefused: HiddenRefusal?
+        var archs: [Architecture] = []
+        var hiddenRefused: HiddenRefusal?
 
-            for architectureIndex in 0 ..< Int(nfatArch) + (extra ? 1 : 0) {
-                let hidden = architectureIndex == Int(nfatArch)
-                let entry = 8 + architectureIndex * entrySize
-                let cpuType = cpu_type_t(bigEndian: ptr.loadUnaligned(fromByteOffset: entry, as: cpu_type_t.self))
-                if hidden, cpuType != CPU_TYPE_ARM64 {
-                    break
-                }
-                let sliceOffset: UInt64
-                let sliceSize: UInt64
-                let align: UInt32
-                if is64 {
-                    sliceOffset = UInt64(bigEndian: ptr.loadUnaligned(fromByteOffset: entry + 8, as: UInt64.self))
-                    sliceSize = UInt64(bigEndian: ptr.loadUnaligned(fromByteOffset: entry + 16, as: UInt64.self))
-                    align = UInt32(bigEndian: ptr.loadUnaligned(fromByteOffset: entry + 24, as: UInt32.self))
-                } else {
-                    sliceOffset = UInt64(UInt32(bigEndian: ptr.loadUnaligned(fromByteOffset: entry + 8, as: UInt32.self)))
-                    sliceSize = UInt64(UInt32(bigEndian: ptr.loadUnaligned(fromByteOffset: entry + 12, as: UInt32.self)))
-                    align = UInt32(bigEndian: ptr.loadUnaligned(fromByteOffset: entry + 16, as: UInt32.self))
-                }
-
-                // Every slice must start after the table and end inside the file. Int(exactly:) and the
-                // subtraction keep a crafted 64-bit fat from trapping on conversion or overflow. A hidden entry that
-                // does not is no slice here, where the table's own are: dyld checks it as it checks them and refuses
-                // the file (`Universal::valid`), which the caller is told for verify to say.
-                guard
-                    let start = Int(exactly: sliceOffset),
-                    let size = Int(exactly: sliceSize),
-                    start >= (hidden ? read : tableSize),
-                    size > 0,
-                    start <= file.size,
-                    size <= file.size - start
-                else {
-                    let error = ParserError.invalidFatArchitectureRange(offset: sliceOffset, size: sliceSize, fileSize: file.size)
-                    if hidden {
-                        let cpuSubtype = cpu_subtype_t(bigEndian: ptr.loadUnaligned(fromByteOffset: entry + 4, as: cpu_subtype_t.self))
-                        hiddenRefused = HiddenRefusal(name: self.archName(cpuType: cpuType, cpuSubtype: cpuSubtype), error: error)
-                        break
-                    }
-                    throw error
-                }
-
-                archs.append(Architecture(
-                    cpuType: cpuType,
-                    cpuSubtype: cpu_subtype_t(bigEndian: ptr.loadUnaligned(fromByteOffset: entry + 4, as: cpu_subtype_t.self)),
-                    offset: start,
-                    length: size,
-                    align: align,
-                    hidden: hidden,
-                ))
+        for architectureIndex in 0 ..< Int(nfatArch) + (extra ? 1 : 0) {
+            let hidden = architectureIndex == Int(nfatArch)
+            let entry = 8 + architectureIndex * entrySize
+            let cpuType = cpu_type_t(bigEndian: table.loadUnaligned(fromByteOffset: entry, as: cpu_type_t.self))
+            if hidden, cpuType != CPU_TYPE_ARM64 {
+                break
+            }
+            let sliceOffset: UInt64
+            let sliceSize: UInt64
+            let align: UInt32
+            if is64 {
+                sliceOffset = UInt64(bigEndian: table.loadUnaligned(fromByteOffset: entry + 8, as: UInt64.self))
+                sliceSize = UInt64(bigEndian: table.loadUnaligned(fromByteOffset: entry + 16, as: UInt64.self))
+                align = UInt32(bigEndian: table.loadUnaligned(fromByteOffset: entry + 24, as: UInt32.self))
+            } else {
+                sliceOffset = UInt64(UInt32(bigEndian: table.loadUnaligned(fromByteOffset: entry + 8, as: UInt32.self)))
+                sliceSize = UInt64(UInt32(bigEndian: table.loadUnaligned(fromByteOffset: entry + 12, as: UInt32.self)))
+                align = UInt32(bigEndian: table.loadUnaligned(fromByteOffset: entry + 16, as: UInt32.self))
             }
 
-            // A table that counts no entry is a universal file by its hidden slice alone.
-            return archs.isEmpty ? .notMachO : .fat(Table(archs: archs, is64: is64, hiddenRefused: hiddenRefused))
+            // Every slice must start after the table and end inside the file. Int(exactly:) and the
+            // subtraction keep a crafted 64-bit fat from trapping on conversion or overflow. A hidden entry that
+            // does not is no slice here, where the table's own are: dyld checks it as it checks them and refuses
+            // the file (`Universal::valid`), which the caller is told for verify to say.
+            guard
+                let start = Int(exactly: sliceOffset),
+                let size = Int(exactly: sliceSize),
+                start >= (hidden ? read : tableSize),
+                size > 0,
+                start <= file.size,
+                size <= file.size - start
+            else {
+                let error = ParserError.invalidFatArchitectureRange(offset: sliceOffset, size: sliceSize, fileSize: file.size)
+                if hidden {
+                    let cpuSubtype = cpu_subtype_t(bigEndian: table.loadUnaligned(fromByteOffset: entry + 4, as: cpu_subtype_t.self))
+                    hiddenRefused = HiddenRefusal(name: self.archName(cpuType: cpuType, cpuSubtype: cpuSubtype), error: error)
+                    break
+                }
+                throw error
+            }
+
+            archs.append(Architecture(
+                cpuType: cpuType,
+                cpuSubtype: cpu_subtype_t(bigEndian: table.loadUnaligned(fromByteOffset: entry + 4, as: cpu_subtype_t.self)),
+                offset: start,
+                length: size,
+                align: align,
+                hidden: hidden,
+            ))
         }
+
+        // A table that counts no entry is a universal file by its hidden slice alone.
+        return archs.isEmpty ? .notMachO : .fat(Table(archs: archs, is64: is64, hiddenRefused: hiddenRefused))
     }
 }

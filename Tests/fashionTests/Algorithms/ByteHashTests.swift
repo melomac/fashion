@@ -113,7 +113,7 @@ final class ByteHashTests: XCTestCase {
         for hash: ByteHash in [.md5, .sha256, .git, .ssdeep, .tlsh] {
             try Data("hello".utf8).write(to: url)
             let file = try File(path: url.path())
-            XCTAssertEqual(truncate(url.path(), 2), 0)
+            XCTAssertEqual(unsafe truncate(url.path(), 2), 0)
             XCTAssertThrowsError(try hash.digest(file)) { error in
                 XCTAssertEqual(error as? FileError, .sizeChanged(opened: 5, now: 2), "\(hash)")
             }
@@ -171,9 +171,9 @@ final class ByteHashTests: XCTestCase {
         let data = Data((0 ..< 3000).map { UInt8($0 % 251) })
         var fanOut = try FanOutHasher([FanOutHasher.Feed(hash: .md5, length: data.count), FanOutHasher.Feed(hash: .tlsh, length: 1000), FanOutHasher.Feed(hash: .sha256, length: data.count)])
         XCTAssertEqual(fanOut.length, 3000)
-        data.prefix(700).withUnsafeBytes { fanOut.update($0) }
+        fanOut.update(data.prefix(700))
         XCTAssertEqual(fanOut.length, 2300)
-        data.dropFirst(700).withUnsafeBytes { fanOut.update($0) }
+        fanOut.update(data.dropFirst(700))
         XCTAssertEqual(fanOut.length, 0)
         XCTAssertEqual(try fanOut.finalize(), try [ByteHash.md5.digest(data), ByteHash.tlsh.digest(data.prefix(1000)), ByteHash.sha256.digest(data)])
     }
@@ -185,7 +185,7 @@ final class ByteHashTests: XCTestCase {
         }
         try Data("hello".utf8).write(to: url)
         let file = try File(path: url.path())
-        XCTAssertEqual(truncate(url.path(), 2), 0)
+        XCTAssertEqual(unsafe truncate(url.path(), 2), 0)
         XCTAssertThrowsError(try ByteHash.digests([.md5, .sha256], file)) { error in
             XCTAssertEqual(error as? FileError, .sizeChanged(opened: 5, now: 2))
         }

@@ -62,12 +62,12 @@ let package = Package(
                 "CTLSH",
                 "CUCL",
             ],
-            swiftSettings: strictValidation,
+            swiftSettings: [.strictMemorySafety()] + strictValidation,
         ),
         .testTarget(
             name: "fashionTests",
             dependencies: ["fashion"],
-            swiftSettings: strictValidation,
+            swiftSettings: [.strictMemorySafety()] + strictValidation,
         ),
     ],
 )

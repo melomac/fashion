@@ -183,7 +183,7 @@ enum DER {
 
     /// The message for the element at `start`, whose length declares more than the `left` bytes after it.
     private static func overrun(_ header: Header, at start: Int, left: Int) -> String {
-        "tag \(String(format: "0x%02x", header.identifier)) at \(start.hex) declares \(header.length ?? 0) bytes, \(left) left"
+        "tag \(header.identifier.hex(digits: 2)) at \(start.hex) declares \(header.length ?? 0) bytes, \(left) left"
     }
 
     /// The outcome of reading one element for `fault(in:)`.

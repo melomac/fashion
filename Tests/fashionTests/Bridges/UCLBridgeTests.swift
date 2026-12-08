@@ -28,9 +28,7 @@ final class UCLBridgeTests: XCTestCase {
     /// verdict, and the bytes when it holds.
     private func decompress(_ stream: Data, method: UInt8, count: Int) -> (Bool?, Data) {
         var output = Data(count: count)
-        let result = (stream + Data(count: UCLBridge.slack)).withUnsafeBytes { source in
-            output.withUnsafeMutableBytes { UCLBridge.decompress(source, count: stream.count, method: method, into: $0) }
-        }
+        let result = UCLBridge.decompress(stream + Data(count: UCLBridge.slack), count: stream.count, method: method, into: &output)
         return (result, output)
     }
 

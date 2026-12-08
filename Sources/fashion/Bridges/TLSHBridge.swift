@@ -89,21 +89,21 @@ enum TLSHBridge {
             return -1
         }
 
-        let t1 = tlsh_new()
-        let t2 = tlsh_new()
+        let t1 = unsafe tlsh_new()
+        let t2 = unsafe tlsh_new()
         defer {
-            tlsh_free(t1)
-            tlsh_free(t2)
+            unsafe tlsh_free(t1)
+            unsafe tlsh_free(t2)
         }
 
         guard
-            tlsh_from_str(t1, h1) == 0,
-            tlsh_from_str(t2, h2) == 0
+            unsafe tlsh_from_str(t1, h1) == 0,
+            unsafe tlsh_from_str(t2, h2) == 0
         else {
             return -1
         }
 
-        return Int(tlsh_total_diff(t1, t2, length ? 1 : 0))
+        return unsafe Int(tlsh_total_diff(t1, t2, length ? 1 : 0))
     }
 
     /**
@@ -127,18 +127,21 @@ enum TLSHBridge {
 /**
  A running TLSH hash, fed at most `TLSHBridge.maximumDataSize` bytes (see `ByteHash.maximumLength`).
  */
+@safe
 final class TLSHHasher: ByteHasher {
-    private let context = tlsh_new()
+    /// libtlsh's context, which only this hasher holds: made here, freed by `deinit`.
+    private let context = unsafe tlsh_new()
 
     deinit {
-        tlsh_free(self.context)
+        unsafe tlsh_free(self.context)
     }
 
-    func update(_ bytes: UnsafeRawBufferPointer) {
-        guard let base = bytes.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
-            return
+    func update(_ bytes: Data) {
+        unsafe bytes.withUnsafeBytes { buffer in
+            if let base = unsafe buffer.baseAddress?.assumingMemoryBound(to: UInt8.self) {
+                unsafe tlsh_update(self.context, base, UInt32(buffer.count))
+            }
         }
-        tlsh_update(self.context, base, UInt32(bytes.count))
     }
 
     /**
@@ -146,11 +149,11 @@ final class TLSHHasher: ByteHasher {
      too uniform for one.
      */
     func finalize() -> String? {
-        tlsh_final(self.context)
-        guard let cString = tlsh_get_hash(self.context, 1) else {
+        unsafe tlsh_final(self.context)
+        guard let cString = unsafe tlsh_get_hash(self.context, 1) else {
             return nil
         }
-        let hash = String(cString: cString)
+        let hash = unsafe String(cString: cString)
         return hash.isEmpty ? nil : hash.uppercased()
     }
 }

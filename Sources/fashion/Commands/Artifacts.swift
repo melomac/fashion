@@ -299,7 +299,7 @@ struct ArtifactWriter {
         /// Remove every temporary file being written: the run dies, and none is to be found beside an artifact.
         func abandon() {
             self.condition.lock()
-            self.temporaries.forEach { unlink($0) }
+            self.temporaries.forEach { unsafe unlink($0) }
             self.temporaries.removeAll()
             self.condition.unlock()
         }
@@ -320,7 +320,7 @@ struct ArtifactWriter {
     private static func write(_ file: File, to path: String, overwrite: Bool) throws -> Outcome {
         // lstat sees a symbolic link as itself, where open would follow it.
         var info = stat()
-        guard lstat(path, &info) == 0 else {
+        guard unsafe lstat(path, &info) == 0 else {
             // Nothing under the name, or no directory on the way to it; anything else lstat says is an error.
             guard errno == ENOENT || errno == ENOTDIR else {
                 throw Errno(rawValue: errno)
@@ -361,8 +361,8 @@ struct ArtifactWriter {
     private static func conflictBackup(_ path: String) throws -> String {
         var now = Int(Date().timeIntervalSince1970 * 1000)
         while true {
-            let backup = "\(path)~\(now / 1000).\(String(format: "%03d", now % 1000))"
-            guard renamex_np(path, backup, UInt32(RENAME_EXCL)) == 0 else {
+            let backup = "\(path)~\(now / 1000).\(String(now % 1000).leftPadded(to: 3, with: "0"))"
+            guard unsafe renamex_np(path, backup, UInt32(RENAME_EXCL)) == 0 else {
                 guard errno == EEXIST else {
                     throw Errno(rawValue: errno)
                 }
@@ -382,15 +382,15 @@ struct ArtifactWriter {
      */
     private static func place(_ file: File, at path: String, exclusively: Bool) throws -> Identity {
         let temporary = URL(fileURLWithPath: path).deletingLastPathComponent().appendingPathComponent(".fashion-\(UUID().uuidString)").path
-        let fd = try FileDescriptor.open(temporary, .writeOnly, options: [.create, .exclusiveCreate], permissions: Self.permissions)
+        let fd = try FileDescriptor.open(FilePath(temporary), .writeOnly, options: [.create, .exclusiveCreate], permissions: Self.permissions)
         Self.writing.begin(temporary)
         defer {
             Self.writing.end(temporary)
         }
         let identity = try Self.copy(file, to: fd, at: temporary)
-        guard (exclusively ? renamex_np(temporary, path, UInt32(RENAME_EXCL)) : rename(temporary, path)) == 0 else {
+        guard unsafe (exclusively ? renamex_np(temporary, path, UInt32(RENAME_EXCL)) : rename(temporary, path)) == 0 else {
             let error = Errno(rawValue: errno)
-            unlink(temporary)
+            unsafe unlink(temporary)
             throw error
         }
         return identity
@@ -406,17 +406,17 @@ struct ArtifactWriter {
         do {
             try file.stream(0 ..< file.size) { chunk in
                 _ = try fd.writeAll(chunk)
-                sha256.update(bufferPointer: chunk)
+                sha256.update(data: chunk)
             }
         } catch {
             try? fd.close()
-            unlink(path)
+            unsafe unlink(path)
             throw error
         }
         do {
             try fd.close()
         } catch {
-            unlink(path)
+            unsafe unlink(path)
             throw error
         }
         return Identity(size: file.size, digest: sha256.finalize().hexString)

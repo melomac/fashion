@@ -559,7 +559,7 @@ final class MachOTests: XCTestCase {
             }
 
             var dyldSlices = 0
-            let status = macho_for_each_slice(url.path()) { _, _, _, _ in dyldSlices += 1 }
+            let status = unsafe macho_for_each_slice(url.path()) { _, _, _, _ in dyldSlices += 1 }
             if case let .fat(archs) = try Universal.open(data: data) {
                 XCTAssertEqual(status, 0, "dyld rejects the \(count)-slice file fashion reads as universal")
                 XCTAssertEqual(archs.count, dyldSlices)
@@ -640,7 +640,7 @@ final class MachOTests: XCTestCase {
         }
         if #available(macOS 27, *) {
             var dyldSlices = 0
-            XCTAssertEqual(macho_for_each_slice(url.path()) { _, _, _, _ in dyldSlices += 1 }, 0)
+            XCTAssertEqual(unsafe macho_for_each_slice(url.path()) { _, _, _, _ in dyldSlices += 1 }, 0)
             XCTAssertEqual(dyldSlices, 1)
         }
 
@@ -868,7 +868,7 @@ final class MachOTests: XCTestCase {
         let name = Data("__LIN\u{212A}EDIT".utf8)
         var kelvin = self.command(LC_SEGMENT_64, size: 72)
         kelvin.replaceSubrange(8 ..< 8 + name.count, with: name)
-        kelvin.replaceSubrange(48 ..< 56, with: withUnsafeBytes(of: UInt64(200).littleEndian) { Data($0) }) // filesize
+        kelvin.store(UInt64(200), at: 48) // filesize
 
         let commands = kelvin + self.command(LC_SEGMENT_64, size: 16)
         XCTAssertThrowsError(try MachO(self.thinHeader(ncmds: 2, sizeofcmds: UInt32(commands.count), commands: commands))) { error in
@@ -963,10 +963,8 @@ final class MachOTests: XCTestCase {
      */
     private func nlist(strx: UInt32, type: UInt8, is64: Bool = true) -> Data {
         var entry = Data(count: is64 ? 16 : 12)
-        entry.withUnsafeMutableBytes { ptr in
-            ptr.storeBytes(of: strx, toByteOffset: 0, as: UInt32.self)
-            ptr.storeBytes(of: type, toByteOffset: 4, as: UInt8.self)
-        }
+        entry.store(strx, at: 0)
+        entry[4] = type
         return entry
     }
 
@@ -1446,7 +1444,7 @@ final class MachOTests: XCTestCase {
 
     func testMachOEndPastSliceKeepsWholeSlice() {
         var data = self.makeThin64()
-        data.replaceSubrange(52 ..< 56, with: withUnsafeBytes(of: UInt32(1000).littleEndian) { Data($0) }) // strsize past the slice
+        data.store(UInt32(1000), at: 52) // strsize past the slice
 
         XCTAssertEqual(MachO.logicalEnd(data: data), data.count)
     }

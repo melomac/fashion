@@ -135,22 +135,20 @@ enum SymHash {
         for first in stride(from: 0, to: Int(symtab.nsyms), by: batch) where badIndex == nil {
             let count = min(batch, Int(symtab.nsyms) - first)
             let entries = try file.read(at: offset + symbolOffset + first * entrySize, count: count * entrySize)
-            try entries.withUnsafeBytes { raw in
-                for base in stride(from: 0, to: count * entrySize, by: entrySize) where badIndex == nil {
-                    guard raw.loadUnaligned(fromByteOffset: base + 4, as: UInt8.self) & mask == UInt8(N_EXT) else {
-                        continue
-                    }
-                    let strx = raw.loadUnaligned(fromByteOffset: base, as: UInt32.self)
-                    let index = swap ? strx.byteSwapped : strx
-                    guard index < symtab.strsize else {
-                        badIndex = .invalidStringTableIndex(index: index, tableSize: symtab.strsize)
-                        continue
-                    }
-                    guard indexes.count < self.maxExternalSymbols else {
-                        throw ParserError.tooManyExternalSymbols(limit: self.maxExternalSymbols)
-                    }
-                    indexes.append(Int(index))
+            for base in stride(from: 0, to: count * entrySize, by: entrySize) where badIndex == nil {
+                guard entries.loadUnaligned(fromByteOffset: base + 4, as: UInt8.self) & mask == UInt8(N_EXT) else {
+                    continue
                 }
+                let strx = entries.loadUnaligned(fromByteOffset: base, as: UInt32.self)
+                let index = swap ? strx.byteSwapped : strx
+                guard index < symtab.strsize else {
+                    badIndex = .invalidStringTableIndex(index: index, tableSize: symtab.strsize)
+                    continue
+                }
+                guard indexes.count < self.maxExternalSymbols else {
+                    throw ParserError.tooManyExternalSymbols(limit: self.maxExternalSymbols)
+                }
+                indexes.append(Int(index))
             }
         }
 
@@ -249,9 +247,9 @@ enum SymHash {
         return try ByteHash.digests(algorithms, length: length, caveat: caveat) { fanOut in
             for (index, name) in names.enumerated() {
                 if index > 0 {
-                    separator.withUnsafeBytes { fanOut.update($0) }
+                    fanOut.update(separator)
                 }
-                name.withUnsafeBytes { fanOut.update($0) }
+                fanOut.update(name)
             }
         }
     }

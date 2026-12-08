@@ -270,12 +270,12 @@ final class VerifierTests: XCTestCase {
         var arm = try Data(contentsOf: compile("arm", in: directory, ["-arch", "arm64"]))
         let linkedit = try XCTUnwrap(XCTUnwrap(MachO(File(data: arm))).findSegment("__LINKEDIT"))
         let fileoff = try linkedit.data.startIndex + XCTUnwrap(MemoryLayout<segment_command_64>.offset(of: \.fileoff))
-        arm.replaceSubrange(fileoff ..< fileoff + 8, with: withUnsafeBytes(of: UInt64(arm.count + 0x1000).littleEndian) { Data($0) })
+        arm.store(UInt64(arm.count + 0x1000), at: fileoff)
 
         let armOffset = 0x1000 + (x86.count + 0xfff) & ~0xfff
         var fat = Data()
         for word in [FAT_MAGIC, 2] + [UInt32(bitPattern: CPU_TYPE_X86_64), 3, UInt32(0x1000), UInt32(x86.count), 12] + [UInt32(bitPattern: CPU_TYPE_ARM64), 0, UInt32(armOffset), UInt32(arm.count), 12] {
-            fat.append(contentsOf: withUnsafeBytes(of: word.bigEndian) { Data($0) })
+            fat.appendBigEndian(word)
         }
         fat.append(Data(count: 0x1000 - fat.count)); fat.append(x86); fat.append(Data(count: armOffset - fat.count)); fat.append(arm)
         let file = directory / "fat"
@@ -399,9 +399,9 @@ final class VerifierTests: XCTestCase {
         // The p_info's size for the original, 4 bytes into the 12 at the overlay offset the pack header ends with,
         // raised by a page: the file is packed all the same, and the two sizes are told apart; as UPX wrote it, not.
         var claimed = try Data(contentsOf: packed)
-        let overlay = Int(claimed.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: header + 32, as: UInt32.self) }.littleEndian)
-        let original = Int(claimed.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: overlay + 4, as: UInt32.self) }.littleEndian)
-        claimed.replaceSubrange(overlay + 4 ..< overlay + 8, with: withUnsafeBytes(of: UInt32(original + 0x1000).littleEndian) { Data($0) })
+        let overlay = Int(claimed.loadUnaligned(fromByteOffset: header + 32, as: UInt32.self).littleEndian)
+        let original = Int(claimed.loadUnaligned(fromByteOffset: overlay + 4, as: UInt32.self).littleEndian)
+        claimed.store(UInt32(original + 0x1000), at: overlay + 4)
         let overstated = directory / "overstated"
         try claimed.write(to: overstated)
         let claims = self.verify(overstated.path).lines
@@ -418,7 +418,7 @@ final class VerifierTests: XCTestCase {
         var data = try self.lsX86()
         let linkedit = try XCTUnwrap(XCTUnwrap(MachO(File(data: data))).findSegment("__LINKEDIT"))
         let fileoff = try linkedit.data.startIndex + XCTUnwrap(MemoryLayout<segment_command_64>.offset(of: \.fileoff))
-        data.replaceSubrange(fileoff ..< fileoff + 8, with: withUnsafeBytes(of: UInt64(data.count + 0x1000).littleEndian) { Data($0) })
+        data.store(UInt64(data.count + 0x1000), at: fileoff)
         let file = directory / "cut"
         try data.write(to: file)
         let reporter = Reporter(console: Console())
@@ -513,7 +513,7 @@ final class VerifierTests: XCTestCase {
             command.appendUInt32(state.count)
             var registers = Data(count: Int(state.count) * 4)
             if registers.count >= register * 8 + 8 {
-                registers.replaceSubrange(register * 8 ..< register * 8 + 8, with: withUnsafeBytes(of: state.pc.littleEndian) { Data($0) })
+                registers.store(state.pc, at: register * 8)
             }
             command.append(registers)
         }
@@ -1846,10 +1846,12 @@ final class VerifierTests: XCTestCase {
         /// Whether Security's decoder takes `message`, asked directly.
         func decodes(_ message: Data) -> Bool {
             var created: CMSDecoder?
-            guard CMSDecoderCreate(&created) == errSecSuccess, let decoder = created else {
+            guard unsafe CMSDecoderCreate(&created) == errSecSuccess, let decoder = created else {
                 return false
             }
-            let updated = message.withUnsafeBytes { $0.baseAddress.map { CMSDecoderUpdateMessage(decoder, $0, message.count) } ?? errSecParam }
+            let updated = unsafe message.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> OSStatus in
+                unsafe buffer.baseAddress.map { unsafe CMSDecoderUpdateMessage(decoder, $0, buffer.count) } ?? errSecParam
+            }
             return updated == errSecSuccess && CMSDecoderFinalizeMessage(decoder) == errSecSuccess
         }
 

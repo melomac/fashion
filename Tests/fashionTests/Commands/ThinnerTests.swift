@@ -30,7 +30,7 @@ final class ThinnerTests: XCTestCase {
     }
 
     private func sha256(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: data).hexString
     }
 
     private func mode(_ url: URL) throws -> Int {
@@ -324,11 +324,11 @@ final class ThinnerTests: XCTestCase {
         try XCTSkipIf(getuid() == 0, "root writes anywhere")
         let directory = try self.directory("readonly")
         defer {
-            chmod(directory.path, 0o755)
+            unsafe chmod(directory.path, 0o755)
             try? FileManager.default.removeItem(at: directory)
         }
         let (ls, _, slices) = try self.universalLs(in: directory)
-        XCTAssertEqual(chmod(directory.path, 0o555), 0)
+        XCTAssertEqual(unsafe chmod(directory.path, 0o555), 0)
 
         let (status, errors) = try runFashion(["thinr", "--write", ls.path])
         XCTAssertEqual(status, 2)
@@ -520,7 +520,7 @@ final class ThinnerTests: XCTestCase {
         let linkedit = try XCTUnwrap(MachO(image)?.findSegment("__LINKEDIT"))
         let filesize = try linkedit.data.startIndex + XCTUnwrap(MemoryLayout<segment_command_64>.offset(of: \.filesize))
         let grown = try linkedit.load(segment_command_64.self).filesize + UInt64(8 << 20)
-        image.replaceSubrange(filesize ..< filesize + 8, with: withUnsafeBytes(of: grown) { Data($0) })
+        image.store(grown, at: filesize)
         image.append(Data(count: 8 << 20))
         let junk = Data(repeating: 0x4a, count: 100)
         let (fat, slice) = try self.fatX86(image, appended: junk)
@@ -680,13 +680,13 @@ final class ThinnerTests: XCTestCase {
             // The stripped image as strip left it through cctools 1009: the file size, its linker ld64 1022.1.
             var old = try Data(contentsOf: stripped)
             let vmsize = try linkedit.data.startIndex + XCTUnwrap(MemoryLayout<segment_command_64>.offset(of: \.vmsize))
-            old.replaceSubrange(vmsize ..< vmsize + 8, with: withUnsafeBytes(of: segment.filesize.littleEndian) { Data($0) })
+            old.store(segment.filesize, at: vmsize)
             XCTAssertNotNil(strippedImage.linkerVersion, arch)
 
             let build = try XCTUnwrap(strippedImage.findCommand(UInt32(LC_BUILD_VERSION)))
             let tools = build.data.startIndex + MemoryLayout<build_version_command>.size
             let linker = try tools + XCTUnwrap((0 ..< Int(XCTUnwrap(build.payload(as: build_version_command.self)).ntools)).first { old[tools + $0 * 8] == UInt8(TOOL_LD) }) * 8 + 4
-            old.replaceSubrange(linker ..< linker + 4, with: withUnsafeBytes(of: UInt32(0x03fe_0100).littleEndian) { Data($0) })
+            old.store(UInt32(0x03fe_0100), at: linker)
             let older = directory / "older-\(arch)"
             try old.write(to: older)
             XCTAssertEqual(try XCTUnwrap(MachO(File(path: older.path))).linkeditSizeRounding, 1, arch)
@@ -735,10 +735,10 @@ final class ThinnerTests: XCTestCase {
             XCTAssertEqual(try XCTUnwrap(build.payload(as: build_version_command.self)).ntools, 1, arch)
             var unrounded = try Data(contentsOf: linked)
             let vmsize = try linkedit.data.startIndex + XCTUnwrap(MemoryLayout<segment_command_64>.offset(of: \.vmsize))
-            try unrounded.replaceSubrange(vmsize ..< vmsize + 8, with: withUnsafeBytes(of: linkedit.load(segment_command_64.self).filesize.littleEndian) { Data($0) })
+            try unrounded.store(linkedit.load(segment_command_64.self).filesize, at: vmsize)
             let ntools = try build.data.startIndex + XCTUnwrap(MemoryLayout<build_version_command>.offset(of: \.ntools))
             var lld = unrounded
-            lld.replaceSubrange(ntools + 4 ..< ntools + 8, with: withUnsafeBytes(of: UInt32(4).littleEndian) { Data($0) }) // TOOL_LLD
+            lld.store(UInt32(4), at: ntools + 4) // TOOL_LLD
             var go = unrounded
             go.replaceSubrange(ntools ..< ntools + 4, with: Data(count: 4))
             for (linker, data) in [("lld", lld), ("go", go)] {
@@ -1214,10 +1214,10 @@ final class ThinnerTests: XCTestCase {
         try linkers[Int(XCTUnwrap(symtab.payload(as: symtab_command.self)).stroff)] = 0x20
         XCTAssertTrue(try XCTUnwrap(MachO(File(data: linkers))).isStripped)
         var globals = linkers
-        globals.replaceSubrange(dysymtab.data.startIndex + 20 ..< dysymtab.data.startIndex + 24, with: withUnsafeBytes(of: UInt32.max.littleEndian) { Data($0) }) // nextdefsym
+        globals.store(UInt32.max, at: dysymtab.data.startIndex + 20) // nextdefsym
         XCTAssertFalse(try XCTUnwrap(MachO(File(data: globals))).isStripped)
         var past = data
-        past.replaceSubrange(symtab.data.startIndex + 8 ..< symtab.data.startIndex + 12, with: withUnsafeBytes(of: UInt32(data.count).littleEndian) { Data($0) }) // symoff
+        past.store(UInt32(data.count), at: symtab.data.startIndex + 8) // symoff
         XCTAssertFalse(try XCTUnwrap(MachO(File(data: past))).isStripped)
     }
 }

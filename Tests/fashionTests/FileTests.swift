@@ -20,7 +20,7 @@ final class FileTests: XCTestCase {
      */
     func testOpenRefusesWhatIsNotARegularFile() throws {
         let fifo = FileManager.default.temporaryDirectory / "fashion-fifo-\(UUID())"
-        XCTAssertEqual(mkfifo(fifo.path(), 0o600), 0)
+        XCTAssertEqual(unsafe mkfifo(fifo.path(), 0o600), 0)
         defer {
             try? FileManager.default.removeItem(at: fifo)
         }
@@ -49,7 +49,7 @@ final class FileTests: XCTestCase {
             try? FileManager.default.removeItem(at: url)
         }
         let file = try File(path: url.path())
-        XCTAssertEqual(truncate(url.path(), 990), 0)
+        XCTAssertEqual(unsafe truncate(url.path(), 990), 0)
 
         XCTAssertThrowsError(try file.read(at: 980, count: 20)) { error in
             XCTAssertEqual(error as? FileError, .sizeChanged(opened: 1000, now: 990))
@@ -66,7 +66,7 @@ final class FileTests: XCTestCase {
             try? FileManager.default.removeItem(at: url)
         }
         let file = try File(path: url.path())
-        XCTAssertEqual(truncate(url.path(), 10), 0)
+        XCTAssertEqual(unsafe truncate(url.path(), 10), 0)
         try Data(repeating: 0xcd, count: 1000).write(to: url, options: .atomic)
 
         XCTAssertThrowsError(try file.read(at: 0, count: 1000)) { error in
@@ -106,7 +106,7 @@ final class FileTests: XCTestCase {
 
         let resident = residentBytes()
         var streamed = SHA256()
-        try file.stream(0 ..< file.size) { streamed.update(bufferPointer: $0) }
+        try file.stream(0 ..< file.size) { streamed.update(data: $0) }
         XCTAssertLessThan(residentBytes() - resident, 64 << 20, "the hole was held in memory")
 
         var expected = SHA256()
@@ -213,7 +213,7 @@ final class FileTests: XCTestCase {
             try? FileManager.default.removeItem(at: url)
         }
         let file = try File(path: url.path())
-        XCTAssertEqual(truncate(url.path(), 900), 0)
+        XCTAssertEqual(unsafe truncate(url.path(), 900), 0)
 
         XCTAssertThrowsError(try file.stream(0 ..< 1000) { _ in }) { error in
             XCTAssertEqual(error as? FileError, .sizeChanged(opened: 1000, now: 900))

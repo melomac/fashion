@@ -91,7 +91,7 @@ final class PackMachTests: XCTestCase {
     private func blocks(of packed: Data) throws -> [(offset: Int, uncompressed: Int, compressed: Int, method: UInt8, filter: UInt8)] {
         let header = try XCTUnwrap(packed.ranges(of: Data("UPX!".utf8)).last).lowerBound
         func word(_ at: Int) -> Int {
-            Int(packed[at ..< at + 4].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian)
+            Int(packed[at ..< at + 4].loadUnaligned(as: UInt32.self).littleEndian)
         }
         let overlay = word(header + 32)
         let fileSize = word(overlay + 4)
@@ -109,11 +109,11 @@ final class PackMachTests: XCTestCase {
 
     /// The Adler-32 of the blocks' packed bytes of `packed`, in order, as the packer sums them into `c_adler`.
     private func cAdler(of packed: Data) throws -> UInt32 {
-        var sum: uLong = 1
+        var sum: UInt32 = 1
         for block in try self.blocks(of: packed) {
-            sum = packed[block.offset ..< block.offset + block.compressed].withUnsafeBytes { adler32(sum, $0.baseAddress!.assumingMemoryBound(to: Bytef.self), uInt(block.compressed)) }
+            sum = adler32(of: packed[block.offset ..< block.offset + block.compressed], from: sum)
         }
-        return UInt32(sum)
+        return sum
     }
 
     /// `packed` with its pack header's `c_adler` summed over its blocks' packed bytes as they are, as the packer summed
@@ -122,7 +122,7 @@ final class PackMachTests: XCTestCase {
         var packed = packed
         let header = try XCTUnwrap(packed.ranges(of: Data("UPX!".utf8)).last).lowerBound
         let sum = try self.cAdler(of: packed)
-        packed.replaceSubrange(header + 12 ..< header + 16, with: withUnsafeBytes(of: sum.littleEndian) { Data($0) })
+        packed.store(sum, at: header + 12)
         packed[header + 31] = UInt8(packed[header + 4 ..< header + 31].reduce(0) { $0 + Int($1) } % 251)
         return packed
     }
@@ -130,9 +130,7 @@ final class PackMachTests: XCTestCase {
     /// `stream`, an NRV2B stream read 32 bits at a time, decompressed into `count` bytes.
     private func decompressed(_ stream: Data, count: Int) -> Data {
         var output = Data(count: count)
-        let holds = (stream + Data(count: UCLBridge.slack)).withUnsafeBytes { source in
-            output.withUnsafeMutableBytes { UCLBridge.decompress(source, count: stream.count, method: 2, into: $0) }
-        }
+        let holds = UCLBridge.decompress(stream + Data(count: UCLBridge.slack), count: stream.count, method: 2, into: &output)
         XCTAssertEqual(holds, true)
         return output
     }
@@ -153,7 +151,7 @@ final class PackMachTests: XCTestCase {
                 return (bb >> UInt32(bc)) & 1
             }
             bc = 31
-            bb = block[ilen ..< ilen + 4].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.littleEndian
+            bb = block[ilen ..< ilen + 4].loadUnaligned(as: UInt32.self).littleEndian
             ilen += 4
             return (bb >> 31) & 1
         }
@@ -323,12 +321,12 @@ final class PackMachTests: XCTestCase {
             (0x53, 51, [0xd503_201f, 0x1400_0000, 0x9400_0012, 0x5400_0041, 0x3400_00e5, 0xb400_0065, 0x3500_00a7, 0xb500_0127, 0x3618_00f1, 0xb7f8_0144, 0x9100_0400, 0x1400_000d]),
         ]
         let block = { (words: [UInt32], length: Int) in
-            Data(words.flatMap { withUnsafeBytes(of: $0.littleEndian, Array.init) } + [0xa5, 0xa5, 0xa5]).prefix(length)
+            Data(words.flatMap(\.littleEndianBytes) + [0xa5, 0xa5, 0xa5]).prefix(length)
         }
         for (id, length, words) in filtered {
-            var unfiltered = block(words, length)
-            try unfiltered.withUnsafeMutableBytes { try PackMach.unfilter($0, id: id, cto: 0) }
-            XCTAssertEqual(unfiltered, block(original, length), "0x\(String(id, radix: 16)), \(length) bytes")
+            var unfiltered = [UInt8](block(words, length))
+            try PackMach.unfilter(&unfiltered, id: id, cto: 0)
+            XCTAssertEqual(Data(unfiltered), block(original, length), "0x\(String(id, radix: 16)), \(length) bytes")
         }
     }
 
@@ -344,9 +342,9 @@ final class PackMachTests: XCTestCase {
         ]
         for (id, limit, filtered, unfiltered) in cases {
             for (length, taken) in [(limit, true), (limit + 1, false)] {
-                var block = Data(count: length)
+                var block = [UInt8](repeating: 0, count: length)
                 block.replaceSubrange(4 ..< 4 + filtered.count, with: filtered)
-                try block.withUnsafeMutableBytes { try PackMach.unfilter($0, id: id, cto: 0) }
+                try PackMach.unfilter(&block, id: id, cto: 0)
                 XCTAssertEqual(Array(block[4 ..< 4 + filtered.count]), taken ? unfiltered : filtered, "0x\(String(id, radix: 16)), \(length) bytes")
             }
         }
@@ -577,7 +575,7 @@ final class PackMachTests: XCTestCase {
         let signature = try XCTUnwrap(image.findCodeSignature())
         // datasize follows cmd, cmdsize and dataoff.
         let datasize = try signed.offset + XCTUnwrap(image.findCommand(UInt32(LC_CODE_SIGNATURE))).data.startIndex + 12
-        data.replaceSubrange(datasize ..< datasize + 4, with: withUnsafeBytes(of: UInt32(signature.size - 16).littleEndian) { Data($0) })
+        data.store(UInt32(signature.size - 16), at: datasize)
         let file = directory / "kept"
         try data.write(to: file)
         let kept = try slice(slices[1].name, of: data).data
@@ -615,9 +613,9 @@ final class PackMachTests: XCTestCase {
         var corrupt = packed
         corrupt[header + 31] ^= 0xff
         // The overlay offset follows the 32-byte pack header; its p_info is 12 bytes, then the first block's b_info.
-        let overlay = Int(packed.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: header + 32, as: UInt32.self) }.littleEndian)
+        let overlay = Int(packed.loadUnaligned(fromByteOffset: header + 32, as: UInt32.self).littleEndian)
         var huge = packed
-        huge.replaceSubrange(overlay + 12 ..< overlay + 16, with: withUnsafeBytes(of: UInt32(0x7fff_ffff).littleEndian) { Data($0) })
+        huge.store(UInt32(0x7fff_ffff), at: overlay + 12)
         // A pack header claiming more than UPX packs, 4 GiB less a byte, its checksum made to hold, is refused as UPX
         // refuses it.
         var big = packed
@@ -630,7 +628,7 @@ final class PackMachTests: XCTestCase {
         unknown[header + 31] = UInt8(unknown[header + 4 ..< header + 31].reduce(0) { $0 + Int($1) } % 251)
         // A p_filesize past what this tool unpacks in memory, which UPX, bounding each block alone, would unpack.
         var large = packed
-        large.replaceSubrange(overlay + 4 ..< overlay + 8, with: withUnsafeBytes(of: UInt32(0x7fff_ffff).littleEndian) { Data($0) })
+        large.store(UInt32(0x7fff_ffff), at: overlay + 4)
         var padded = packed
         XCTAssertEqual(padded[header + 40], 0)
         padded[header + 40] = 1
@@ -669,7 +667,7 @@ final class PackMachTests: XCTestCase {
         let header = try XCTUnwrap(packed.ranges(of: Data("UPX!".utf8)).last).lowerBound
         // The overlay offset follows the 32-byte pack header; its p_info is 12 bytes, then the first block's b_info,
         // its sizes, method, filter and cto, then the block.
-        let overlay = Int(packed.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: header + 32, as: UInt32.self) }.littleEndian)
+        let overlay = Int(packed.loadUnaligned(fromByteOffset: header + 32, as: UInt32.self).littleEndian)
         let block = try XCTUnwrap(Data(hex: "975d76cb50002e0304c0010000ff5455c9200032aaaa642a19555555958caaa3aa4a46925155250040a8a80100000000"))
         var info = Data()
         info.appendUInt32(16384)
@@ -875,7 +873,7 @@ final class PackMachTests: XCTestCase {
                 try data.write(to: file)
                 saveFixture(path: file.path)
                 let sum = try self.cAdler(of: data)
-                let said = data[at + 12 ..< at + 16].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }
+                let said = data[at + 12 ..< at + 16].loadUnaligned(as: UInt32.self).littleEndian
                 let key = keyed ? "packed by a modified UPX, its filtered blocks XORed with 0x01 before they are unfiltered; " : ""
                 let warning = "fashion: \(file.path): \(key)checksums neither UPX nor its stub reads: the packed bytes sum to \(sum.hex), the pack header says \(said.hex)"
                 let (status, errors) = try runFashion(["--unpack", file.path])
@@ -918,7 +916,7 @@ final class PackMachTests: XCTestCase {
         for (name, unsigned, _) in try self.unsignedLs(in: directory) {
             var packed = try Data(contentsOf: self.packed(unsigned))
             let header = try XCTUnwrap(packed.ranges(of: Data("UPX!".utf8)).last).lowerBound
-            let sum = packed[header + 8 ..< header + 12].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }
+            let sum = packed[header + 8 ..< header + 12].loadUnaligned(as: UInt32.self).littleEndian
             packed[header + 8] ^= 0xff
             packed[header + 31] = UInt8(packed[header + 4 ..< header + 31].reduce(0) { $0 + Int($1) } % 251)
             let file = directory / name
@@ -998,20 +996,17 @@ final class PackMachTests: XCTestCase {
         let directory = try self.directory("cut-short")
         for (name, unsigned, data) in try self.unsignedLs(in: directory) {
             var packed = try Data(contentsOf: self.packed(unsigned))
-            func store(_ value: some FixedWidthInteger, at offset: Int) {
-                packed.replaceSubrange(offset ..< offset + MemoryLayout.size(ofValue: value), with: withUnsafeBytes(of: value.littleEndian) { Data($0) })
-            }
             // Today's UPX pads __TEXT to its page and writes 16 bytes of __LINKEDIT after it, where 3.91 ended __TEXT
             // just past the pack header and put an empty __LINKEDIT at the page after it, laid out so here. Its
             // __PAGEZERO comes out too: three segments read as 3.92's layout, which keeps the pack header in
             // __LINKEDIT, where 3.91's, which has another segment, is read back from before __LINKEDIT.
             let pagezero = try XCTUnwrap(XCTUnwrap(MachO(File(data: packed))).findSegment("__PAGEZERO"))
-            let ncmds = packed.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 16, as: UInt32.self) }
-            let sizeofcmds = packed.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: 20, as: UInt32.self) }
+            let ncmds = packed.loadUnaligned(fromByteOffset: 16, as: UInt32.self)
+            let sizeofcmds = packed.loadUnaligned(fromByteOffset: 20, as: UInt32.self)
             packed.insert(contentsOf: Data(count: pagezero.data.count), at: MemoryLayout<mach_header_64>.size + Int(sizeofcmds))
             packed.removeSubrange(pagezero.data.indices)
-            store(ncmds - 1, at: 16)
-            store(sizeofcmds - UInt32(pagezero.data.count), at: 20)
+            packed.store(ncmds - 1, at: 16)
+            packed.store(sizeofcmds - UInt32(pagezero.data.count), at: 20)
             let image = try XCTUnwrap(MachO(File(data: packed)))
             let linkedit = try XCTUnwrap(image.findSegment("__LINKEDIT"))
             let text = try XCTUnwrap(image.findSegment("__TEXT"))
@@ -1021,9 +1016,9 @@ final class PackMachTests: XCTestCase {
             func field(_ segment: MachO.LoadCommand, _ field: PartialKeyPath<segment_command_64>) throws -> Int {
                 try segment.data.startIndex + XCTUnwrap(MemoryLayout<segment_command_64>.offset(of: field))
             }
-            try store(UInt64(end), at: field(text, \.filesize))
-            try store(UInt64(page), at: field(linkedit, \.fileoff))
-            try store(UInt64(0), at: field(linkedit, \.filesize))
+            try packed.store(UInt64(end), at: field(text, \.filesize))
+            try packed.store(UInt64(page), at: field(linkedit, \.fileoff))
+            try packed.store(UInt64(0), at: field(linkedit, \.filesize))
             packed = packed.prefix(end)
             let file = directory / name
             try packed.write(to: file)
@@ -1114,7 +1109,7 @@ final class PackMachTests: XCTestCase {
             bits = bits << 1 | UInt32(bit)
             count += 1
             if count == 32 {
-                stream.replaceSubrange(word ..< word + 4, with: withUnsafeBytes(of: bits.littleEndian) { Data($0) })
+                stream.store(bits, at: word)
                 (bits, count) = (0, 0)
             }
         }
@@ -1163,7 +1158,7 @@ final class PackMachTests: XCTestCase {
         putVarying(0x0100_0002) // then 0xff: an offset of 0xffffffff, the end
         stream.append(0xff)
         if count > 0 {
-            stream.replaceSubrange(word ..< word + 4, with: withUnsafeBytes(of: (bits << UInt32(32 - count)).littleEndian) { Data($0) })
+            stream.store(bits << UInt32(32 - count), at: word)
         }
         return stream
     }
@@ -1241,7 +1236,7 @@ final class PackMachTests: XCTestCase {
         packed += blocks
         packed.append(Data(count: text - 36 - packed.count))
         packed.append(Data("UPX!".utf8)); packed.append(contentsOf: [13, 34, 2, 8]) // version, format, method, level
-        let adler = original.withUnsafeBytes { UInt32(adler32(1, $0.baseAddress!.assumingMemoryBound(to: Bytef.self), uInt(original.count))) }
+        let adler = adler32(of: original)
         [adler, 0, UInt32(size), UInt32(size - 1), UInt32(size)].forEach { packed.appendUInt32($0) } // u_adler, c_adler, u_len, c_len, u_file_size
         packed.append(contentsOf: [0, 0, 0, 0]) // filter, cto, n_mru, checksum
         packed.appendUInt32(UInt32(overlay)) // overlay_offset
@@ -1529,7 +1524,7 @@ final class PackMachTests: XCTestCase {
         packed.appendUInt64(0x40); packed.appendUInt64(0) // the pointer the misplaced section holds, into the headers
         packed += original[page ..< page + 96]
         packed.append(Data("UPX!".utf8)); packed.append(contentsOf: [13, 35, 2, 8]) // version, format, method, level
-        let adler = original.prefix(page).withUnsafeBytes { UInt32(adler32(1, $0.baseAddress!.assumingMemoryBound(to: Bytef.self), uInt(page))) }
+        let adler = adler32(of: original.prefix(page))
         [adler, 0, UInt32(page), UInt32(page - 1), UInt32(fileSize)].forEach { packed.appendUInt32($0) } // u_adler, c_adler, u_len, c_len, u_file_size
         packed.append(contentsOf: [0, 0, 0, 0]) // filter, cto, n_mru, checksum
         packed.appendUInt32(UInt32(overlay)) // overlay_offset

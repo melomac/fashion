@@ -10,12 +10,12 @@ final class SignalTrapTests: XCTestCase {
 
     private func handler(_ signo: Int32) -> Int {
         var action = sigaction()
-        sigaction(signo, nil, &action)
-        return unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
+        unsafe sigaction(signo, nil, &action)
+        return unsafe unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self)
     }
 
     private var ignored: Int {
-        unsafeBitCast(SIG_IGN, to: Int.self)
+        unsafe unsafeBitCast(SIG_IGN, to: Int.self)
     }
 
     /**

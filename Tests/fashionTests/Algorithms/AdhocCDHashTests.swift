@@ -195,7 +195,7 @@ final class AdhocCDHashTests: XCTestCase {
 
         for (command, expectedSize) in [(shortBuild, 24), (shortMin, 16)] {
             let slice = try XCTUnwrap(MachO(self.makeMachO(commands: [command])))
-            let cmd = command.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }
+            let cmd = command.loadUnaligned(as: UInt32.self)
             let expected = ParserError.truncatedLoadCommand(cmd: cmd, size: command.count, expectedSize: expectedSize)
             XCTAssertThrowsError(try slice.version()) { XCTAssertEqual($0 as? ParserError, expected) }
             XCTAssertThrowsError(try slice.codeDirectoryHashes(exact: false)) { XCTAssertEqual($0 as? ParserError, expected) }
@@ -294,13 +294,13 @@ final class AdhocCDHashTests: XCTestCase {
     func testEmbeddedSignaturePastTheLimitIsRefused() throws {
         let limit = MachO.maxSignatureSize
         var data = self.makeSignedMachO(signature: self.superblob([0xfade_0cc0, UInt32(limit + 1), 0]))
-        data.replaceSubrange(116 ..< 120, with: withUnsafeBytes(of: UInt32(limit + 1).littleEndian) { Data($0) }) // LC_CODE_SIGNATURE's datasize
+        data.store(UInt32(limit + 1), at: 116) // LC_CODE_SIGNATURE's datasize
         let url = FileManager.default.temporaryDirectory / "fashion-limit-\(UUID())"
         try data.write(to: url)
         self.addTeardownBlock {
             try? FileManager.default.removeItem(at: url)
         }
-        XCTAssertEqual(truncate(url.path, off_t(128 + limit + 1)), 0)
+        XCTAssertEqual(unsafe truncate(url.path, off_t(128 + limit + 1)), 0)
 
         XCTAssertThrowsError(try CDHash.hash(path: url.path)) { error in
             XCTAssertEqual(error as? CDHashError, .codeSignatureTooLarge(length: UInt32(limit + 1), limit: limit))
@@ -410,9 +410,9 @@ final class AdhocCDHashTests: XCTestCase {
      */
     func testRejectedCodeDirectoriesMakeTheSliceUnsigned() throws {
         func field(_ directory: Data, at offset: Int, _ value: UInt32) -> Data {
-            var directory = directory
-            var bigEndian = value.bigEndian
-            directory.replaceSubrange(offset ..< offset + 4, with: Data(bytes: &bigEndian, count: 4))
+            var (directory, field) = (directory, Data())
+            field.appendBigEndian(value)
+            directory.replaceSubrange(offset ..< offset + 4, with: field)
             return directory
         }
         let sha256 = self.codeDirectory(hashType: 2)

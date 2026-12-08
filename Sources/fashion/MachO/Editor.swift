@@ -524,14 +524,9 @@ enum MachOEditor {
 
     /// `universal(_:is64:)` with a table of 32-bit or `wide` entries; nil for a 32-bit table that cannot place a slice.
     private static func universal(_ slices: [Slice], wide: Bool) -> [File.Piece]? {
-        /// `value` appended to `data` big-endian, as the table is written.
-        func append(_ value: some FixedWidthInteger, to data: inout Data) {
-            withUnsafeBytes(of: value.bigEndian) { data.append(contentsOf: $0) }
-        }
-
         var table = Data()
-        append(wide ? FAT_MAGIC_64 : FAT_MAGIC, to: &table)
-        append(UInt32(wide ? slices.count : slices.count { !$0.arch.hidden }), to: &table)
+        table.appendBigEndian(wide ? FAT_MAGIC_64 : FAT_MAGIC)
+        table.appendBigEndian(UInt32(wide ? slices.count : slices.count { !$0.arch.hidden }))
         var offset = table.count + slices.count * (wide ? MemoryLayout<fat_arch_64>.size : MemoryLayout<fat_arch>.size)
         var body: [File.Piece] = []
         for slice in slices {
@@ -541,20 +536,20 @@ enum MachOEditor {
             body += slice.pieces
             offset = start + size
 
-            append(slice.arch.cpuType, to: &table)
-            append(slice.arch.cpuSubtype, to: &table)
+            table.appendBigEndian(slice.arch.cpuType)
+            table.appendBigEndian(slice.arch.cpuSubtype)
             if wide {
-                append(UInt64(start), to: &table)
-                append(UInt64(size), to: &table)
-                append(UInt32(slice.align), to: &table)
-                append(UInt32(0), to: &table) // reserved
+                table.appendBigEndian(UInt64(start))
+                table.appendBigEndian(UInt64(size))
+                table.appendBigEndian(UInt32(slice.align))
+                table.appendBigEndian(UInt32(0)) // reserved
             } else {
                 guard let start = UInt32(exactly: start), let size = UInt32(exactly: size) else {
                     return nil
                 }
-                append(start, to: &table)
-                append(size, to: &table)
-                append(UInt32(slice.align), to: &table)
+                table.appendBigEndian(start)
+                table.appendBigEndian(size)
+                table.appendBigEndian(UInt32(slice.align))
             }
         }
         return [.bytes(table)] + body
@@ -648,7 +643,10 @@ extension MachO {
         var head = try self.dataAt(0, count: headerSize + self.sizeofcmds)
         /// `value` written into the headers at `offset`, in the image's byte order.
         func store<T: FixedWidthInteger>(_ value: T, at offset: Int) {
-            head.withUnsafeMutableBytes { $0.storeBytes(of: self.sw(value), toByteOffset: offset, as: T.self) }
+            let image = self.sw(value).littleEndian
+            for index in 0 ..< MemoryLayout<T>.size {
+                head[head.startIndex + offset + index] = UInt8(truncatingIfNeeded: image >> (8 * index))
+            }
         }
 
         // Its size as Security writes it, wrapping when the segment starts past the new end. Security keeps the last
@@ -671,7 +669,7 @@ extension MachO {
             }
         }
         let ncmdsOffset = MemoryLayout<mach_header>.offset(of: \.ncmds)!
-        let ncmds = head.withUnsafeBytes { self.sw($0.loadUnaligned(fromByteOffset: ncmdsOffset, as: UInt32.self)) }
+        let ncmds = self.sw(head.loadUnaligned(fromByteOffset: ncmdsOffset, as: UInt32.self))
         store(ncmds &- 1, at: ncmdsOffset)
         store(UInt32(self.sizeofcmds - command.data.count), at: MemoryLayout<mach_header>.offset(of: \.sizeofcmds)!)
         head.removeSubrange(command.data.indices)
@@ -753,7 +751,7 @@ extension MachO {
         // As many tools as the command holds, whatever ntools claims: a count past them would be walked for nothing.
         let count = min(Int(self.sw(build.ntools)), max(command.data.count - header, 0) / entry)
         for index in 0 ..< count {
-            let tool = command.data.dropFirst(header + index * entry).withUnsafeBytes { $0.loadUnaligned(as: build_tool_version.self) }
+            let tool = command.data.dropFirst(header + index * entry).loadUnaligned(as: build_tool_version.self)
             if self.sw(tool.tool) == UInt32(TOOL_LD) {
                 return self.sw(tool.version)
             }
@@ -824,7 +822,7 @@ extension MachO {
             let placeholder = Array("radr://5614542".utf8) + [0]
             guard
                 let local = symbols(self.sw(dysymtab.ilocalsym), 1),
-                let strx = Int(exactly: self.sw(local.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })),
+                let strx = Int(exactly: self.sw(local.loadUnaligned(as: UInt32.self))),
                 strx <= strsize - placeholder.count,
                 let name = try? self.dataAt(stroff + strx, count: placeholder.count),
                 name.elementsEqual(placeholder)
@@ -848,9 +846,7 @@ extension MachO {
             guard let globals = symbols(first &+ UInt32(start), read) else {
                 return false
             }
-            let stripped = globals.withUnsafeBytes { raw in
-                (0 ..< read).allSatisfy { self.sw(raw.loadUnaligned(fromByteOffset: $0 * entry + desc, as: UInt16.self)) & kept != 0 }
-            }
+            let stripped = (0 ..< read).allSatisfy { self.sw(globals.loadUnaligned(fromByteOffset: $0 * entry + desc, as: UInt16.self)) & kept != 0 }
             if !stripped {
                 return false
             }
@@ -930,10 +926,10 @@ extension MachO {
             let data = command.data.dropFirst(header + index * stride)
             let addr, size: UInt64
             if wide {
-                let entry = data.withUnsafeBytes { $0.loadUnaligned(as: section_64.self) }
+                let entry = data.loadUnaligned(as: section_64.self)
                 (addr, size) = (self.sw(entry.addr), self.sw(entry.size))
             } else {
-                let entry = data.withUnsafeBytes { $0.loadUnaligned(as: section.self) }
+                let entry = data.loadUnaligned(as: section.self)
                 (addr, size) = (UInt64(self.sw(entry.addr)), UInt64(self.sw(entry.size)))
             }
             let (sum, wraps) = addr.addingReportingOverflow(size)

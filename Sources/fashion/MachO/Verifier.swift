@@ -227,14 +227,12 @@ struct MachOVerifier {
             func name(_ range: Range<Int>) -> String {
                 Self.shown(data.bytes(in: range))
             }
-            return data.withUnsafeBytes { raw in
-                if wide {
-                    let section = raw.loadUnaligned(as: section_64.self)
-                    return Section(name: name(0 ..< 16), field: data.prefix(32), segname: name(16 ..< 32), addr: image.sw(section.addr), size: image.sw(section.size), offset: image.sw(section.offset), align: image.sw(section.align), flags: image.sw(section.flags))
-                }
-                let section = raw.loadUnaligned(as: section.self)
-                return Section(name: name(0 ..< 16), field: data.prefix(32), segname: name(16 ..< 32), addr: UInt64(image.sw(section.addr)), size: UInt64(image.sw(section.size)), offset: image.sw(section.offset), align: image.sw(section.align), flags: image.sw(section.flags))
+            if wide {
+                let section = data.loadUnaligned(as: section_64.self)
+                return Section(name: name(0 ..< 16), field: data.prefix(32), segname: name(16 ..< 32), addr: image.sw(section.addr), size: image.sw(section.size), offset: image.sw(section.offset), align: image.sw(section.align), flags: image.sw(section.flags))
             }
+            let section = data.loadUnaligned(as: section.self)
+            return Section(name: name(0 ..< 16), field: data.prefix(32), segname: name(16 ..< 32), addr: UInt64(image.sw(section.addr)), size: UInt64(image.sw(section.size)), offset: image.sw(section.offset), align: image.sw(section.align), flags: image.sw(section.flags))
         }
     }
 
@@ -889,8 +887,8 @@ struct MachOVerifier {
             guard data.count >= at + 8 else {
                 return .short
             }
-            let flavor = image.sw(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: at, as: UInt32.self) })
-            let count = image.sw(data.withUnsafeBytes { $0.loadUnaligned(fromByteOffset: at + 4, as: UInt32.self) })
+            let flavor = image.sw(data.loadUnaligned(fromByteOffset: at, as: UInt32.self))
+            let count = image.sw(data.loadUnaligned(fromByteOffset: at + 4, as: UInt32.self))
             guard let state = states.first(where: { $0.flavor == flavor && $0.count == count }) else {
                 return .flavor(flavor, count)
             }
@@ -905,9 +903,7 @@ struct MachOVerifier {
             guard data.count >= registers + Int(count) * 4, data.count >= pc + (wide ? 8 : 4) else {
                 return .short
             }
-            address = data.withUnsafeBytes { raw in
-                wide ? image.sw(raw.loadUnaligned(fromByteOffset: pc, as: UInt64.self)) : UInt64(image.sw(raw.loadUnaligned(fromByteOffset: pc, as: UInt32.self)))
-            }
+            address = wide ? image.sw(data.loadUnaligned(fromByteOffset: pc, as: UInt64.self)) : UInt64(image.sw(data.loadUnaligned(fromByteOffset: pc, as: UInt32.self)))
             held += 1
             at = registers + Int(count) * 4
         }
@@ -1504,7 +1500,7 @@ struct MachOVerifier {
             if let magic = Self.magic(of: entitlements), magic != 0xfade_7171 {
                 found.append("the entitlements blob's magic is \(magic.hex), not 0xfade7171, which the kernel refuses the signature for; codesign warns of an invalid entitlements blob")
                 refusedBlob = true
-            } else if let plist = try? PropertyListSerialization.propertyList(from: Data(entitlements.dropFirst(8)), format: nil) as? [String: Any] {
+            } else if let plist = try? unsafe PropertyListSerialization.propertyList(from: Data(entitlements.dropFirst(8)), format: nil) as? [String: Any] {
                 entitled = plist
             } else {
                 found.append("entitlements that do not parse as a plist")
@@ -1571,12 +1567,12 @@ struct MachOVerifier {
 
     /// The magic a blob of the superblob begins with, big-endian; nil for one too short to hold its header.
     private static func magic(of blob: Data) -> UInt32? {
-        blob.count >= 8 ? blob.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) } : nil
+        blob.count >= 8 ? UInt32(bigEndian: blob.loadUnaligned(as: UInt32.self)) : nil
     }
 
     /// The big-endian word `offset` bytes into `data`, as the signature's blobs lay their fields.
     private static func bigEndian(_ data: Data, at offset: Int) -> UInt32 {
-        data.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+        UInt32(bigEndian: data.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
     }
 
     /**
@@ -1910,7 +1906,7 @@ struct MachOVerifier {
         if head.starts(with: "!<arch>\n".utf8) || arch.name.hasPrefix("unknown(") {
             return nil
         }
-        if head.count >= 4, [FAT_MAGIC, FAT_MAGIC_64].contains(head.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(as: UInt32.self)) }) {
+        if head.count >= 4, [FAT_MAGIC, FAT_MAGIC_64].contains(UInt32(bigEndian: head.loadUnaligned(as: UInt32.self))) {
             return "slice \(arch.name) is itself a universal file"
         }
         return "slice \(arch.name) is neither Mach-O nor an archive"
@@ -1928,7 +1924,8 @@ extension File {
         for range in ranges where !range.isEmpty {
             var offset = range.lowerBound
             try self.stream(range) { chunk in
-                for (index, byte) in chunk.enumerated() where byte != 0 {
+                let bytes = chunk.span
+                for index in bytes.indices where bytes[index] != 0 {
                     count += 1
                     if first == nil {
                         first = offset + index

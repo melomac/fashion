@@ -231,7 +231,7 @@ final class Console: @unchecked Sendable {
             }
 
             var size = winsize()
-            let width = ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col > 0 ? Int(size.ws_col) : 80
+            let width = unsafe ioctl(STDOUT_FILENO, TIOCGWINSZ, &size) == 0 && size.ws_col > 0 ? Int(size.ws_col) : 80
 
             let path = Self.printable(path)
             let room = max(width - 1 - head.count, 1)
@@ -676,7 +676,10 @@ final class Reporter: @unchecked Sendable {
     private func summary(_ counts: Counts) -> String {
         let duration = (self.clock.now - self.start).formatted(.units(allowed: [.hours, .minutes, .seconds, .milliseconds], width: .narrow))
         // Not `.byteCount(style:)`: its formatter adds about 1 ms to every run, and its decimal separator follows the locale.
-        let peak = Self.peakFootprint().map { String(format: ", %.1f MB peak memory", Double($0) / 1_000_000) } ?? ""
+        let peak = Self.peakFootprint().map { bytes in
+            let tenths = (bytes + 50000) / 100_000
+            return ", \(tenths / 10).\(tenths % 10) MB peak memory"
+        } ?? ""
 
         return "\(String(counts.files, pluralizing: "file")) with \(String(counts.errors, pluralizing: "error")) in \(duration)\(peak)"
     }
@@ -686,13 +689,12 @@ final class Reporter: @unchecked Sendable {
      keeps this high-water mark, so a spike between two reports counts even after its memory is freed.
      */
     static func peakFootprint() -> Int64? {
-        var info = rusage_info_v4()
-        let status = withUnsafeMutablePointer(to: &info) {
-            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
-                proc_pid_rusage(getpid(), RUSAGE_INFO_V4, $0)
-            }
+        // The kernel fills a `rusage_info_v4` through an untyped pointer: it is read back from the bytes it filled.
+        var info = Data(count: MemoryLayout<rusage_info_v4>.size)
+        let status = unsafe info.withUnsafeMutableBytes { (buffer: UnsafeMutableRawBufferPointer) -> Int32 in
+            unsafe proc_pid_rusage(getpid(), RUSAGE_INFO_V4, buffer.baseAddress?.assumingMemoryBound(to: rusage_info_t?.self))
         }
-        return status == 0 ? Int64(info.ri_lifetime_max_phys_footprint) : nil
+        return status == 0 ? Int64(info.loadUnaligned(as: rusage_info_v4.self).ri_lifetime_max_phys_footprint) : nil
     }
 }
 
@@ -819,7 +821,7 @@ final class SignalTrap: @unchecked Sendable {
             // A signal handled from now on came in as the run finished: let the run complete rather than die after "done".
             self.active = false
             for var entry in self.inherited {
-                sigaction(entry.signo, &entry.action, nil)
+                unsafe sigaction(entry.signo, &entry.action, nil)
             }
         }
         for source in self.sources {
@@ -833,10 +835,10 @@ final class SignalTrap: @unchecked Sendable {
     @discardableResult
     private func watch(_ signo: Int32, handler: @escaping @Sendable (SignalTrap) -> Void) -> Bool {
         var action = sigaction()
-        sigaction(signo, nil, &action)
+        unsafe sigaction(signo, nil, &action)
 
         // Compare as addresses: C function pointers are not Equatable.
-        if unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self) {
+        if unsafe unsafeBitCast(action.__sigaction_u.__sa_handler, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self) {
             return false
         }
 
@@ -1534,7 +1536,7 @@ struct Digester {
      */
     private static func inPlace(at path: String) throws -> File? {
         var info = stat()
-        guard lstat(path, &info) == 0 else {
+        guard unsafe lstat(path, &info) == 0 else {
             guard errno == ENOENT || errno == ENOTDIR else {
                 throw Errno(rawValue: errno)
             }

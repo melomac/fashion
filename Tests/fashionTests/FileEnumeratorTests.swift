@@ -18,7 +18,7 @@ final class FileEnumeratorTests: XCTestCase {
         defer {
             try? FileManager.default.removeItem(at: url)
         }
-        guard mkfifo(url.path, 0o600) == 0 else {
+        guard unsafe mkfifo(url.path, 0o600) == 0 else {
             throw XCTSkip("mkfifo failed: errno \(errno)")
         }
 
@@ -117,7 +117,7 @@ final class FileEnumeratorTests: XCTestCase {
             try? FileManager.default.removeItem(at: dir)
         }
         try Data("x".utf8).write(to: dir / "real.txt")
-        guard mkfifo((dir / "pipe").path, 0o600) == 0 else {
+        guard unsafe mkfifo((dir / "pipe").path, 0o600) == 0 else {
             throw XCTSkip("mkfifo failed: errno \(errno)")
         }
 
@@ -237,9 +237,9 @@ final class FileEnumeratorTests: XCTestCase {
         try Data("x".utf8).write(to: dir / "file")
         try FileManager.default.createSymbolicLink(atPath: (dir / "dangling").path, withDestinationPath: "nowhere")
         try FileManager.default.createSymbolicLink(atPath: (dir / "loop").path, withDestinationPath: "loop")
-        XCTAssertEqual(chmod((dir / "locked").path, 0), 0)
+        XCTAssertEqual(unsafe chmod((dir / "locked").path, 0), 0)
         defer {
-            chmod((dir / "locked").path, 0o755)
+            unsafe chmod((dir / "locked").path, 0o755)
             try? FileManager.default.removeItem(at: dir)
         }
 
@@ -292,7 +292,7 @@ final class FileEnumeratorTests: XCTestCase {
         try XCTSkipIf(getuid() == 0, "root reads an unreadable file")
         let url = FileManager.default.temporaryDirectory / "fashion-unreadable-\(UUID())"
         try Data("x".utf8).write(to: url)
-        XCTAssertEqual(chmod(url.path, 0), 0)
+        XCTAssertEqual(unsafe chmod(url.path, 0), 0)
         defer {
             try? FileManager.default.removeItem(at: url)
         }

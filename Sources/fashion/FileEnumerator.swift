@@ -15,8 +15,10 @@ import System
 
  Not thread-safe: `next()` must be called serially (the walking thread does exactly this).
  */
+@safe
 final class FileWalker: Sequence, IteratorProtocol {
     private let reporter: Reporter?
+    /// The walk, which only this walker holds: opened by `init`, closed when it ends or by `deinit`, then nil.
     private var fts: UnsafeMutablePointer<FTS>?
 
     private static let logger = Logger(subsystem: "fashion", category: "walk")
@@ -29,8 +31,8 @@ final class FileWalker: Sequence, IteratorProtocol {
         let options: Int32 = (follow ? FTS_LOGICAL : FTS_PHYSICAL) | FTS_NOCHDIR | FTS_COMFOLLOW
 
         var roots = paths.map(Self.root)
-        self.fts = Self.open(roots, options: options, sorted: sorted)
-        if self.fts == nil, errno == ENAMETOOLONG {
+        unsafe self.fts = Self.open(roots, options: options, sorted: sorted)
+        if unsafe self.fts == nil, errno == ENAMETOOLONG {
             // fts reports a root it cannot look up in order with the others, but refuses all of them when one is
             // longer than its path buffer (about 64 KiB). The roots the kernel could not look up either, PATH_MAX
             // bytes or more, are reported here instead, and the walk is retried with the others.
@@ -38,9 +40,9 @@ final class FileWalker: Sequence, IteratorProtocol {
                 self.report(root, .fileNameTooLong)
             }
             roots.removeAll { $0.utf8.count >= PATH_MAX }
-            self.fts = Self.open(roots, options: options, sorted: sorted)
+            unsafe self.fts = Self.open(roots, options: options, sorted: sorted)
         }
-        if self.fts == nil {
+        if unsafe self.fts == nil {
             let error = Errno(rawValue: errno)
             for root in roots {
                 self.report(root, error)
@@ -50,8 +52,8 @@ final class FileWalker: Sequence, IteratorProtocol {
 
     deinit {
         // Close the fts handle if the walk was abandoned before it drained.
-        if let fts = self.fts {
-            fts_close(fts)
+        if let fts = unsafe self.fts {
+            unsafe fts_close(fts)
         }
     }
 
@@ -59,26 +61,26 @@ final class FileWalker: Sequence, IteratorProtocol {
      The next regular file path, or nil when every root has been fully walked.
      */
     func next() -> String? {
-        guard let fts = self.fts else {
+        guard let fts = unsafe self.fts else {
             return nil
         }
 
         while true {
             // The end of the walk: with FTS_NOCHDIR, fts_read fails only out of memory.
-            guard let entry = fts_read(fts) else {
-                fts_close(fts)
-                self.fts = nil
+            guard let entry = unsafe fts_read(fts) else {
+                unsafe fts_close(fts)
+                unsafe self.fts = nil
                 return nil
             }
 
             var path: String {
-                String(cString: entry.pointee.fts_path)
+                unsafe String(cString: entry.pointee.fts_path)
             }
-            let isRoot = entry.pointee.fts_level == FTS_ROOTLEVEL
+            let isRoot = unsafe entry.pointee.fts_level == FTS_ROOTLEVEL
 
-            switch Int32(entry.pointee.fts_info) {
+            switch unsafe Int32(entry.pointee.fts_info) {
             case FTS_F:
-                if let file = String(validatingCString: entry.pointee.fts_path) {
+                if let file = unsafe String(validatingCString: entry.pointee.fts_path) {
                     return file
                 }
                 // A name that is not UTF-8 (on NFS, say) would come back with replacement characters, as another path
@@ -89,7 +91,7 @@ final class FileWalker: Sequence, IteratorProtocol {
                 // A root is followed, and fts says nothing of why its target cannot be looked up: stat does, missing,
                 // a link to itself, or into a directory the user cannot search.
                 var status = stat()
-                self.report(path, stat(path, &status) == 0 ? .noSuchFileOrDirectory : Errno(rawValue: errno))
+                unsafe self.report(path, stat(path, &status) == 0 ? .noSuchFileOrDirectory : Errno(rawValue: errno))
 
             case FTS_SL, FTS_SLNONE:
                 // FTS_LOGICAL: symlinks are followed, so these only appear for broken targets.
@@ -100,7 +102,7 @@ final class FileWalker: Sequence, IteratorProtocol {
                 Self.logger.info("Cycle detected, skipping: \(path, privacy: .public)")
 
             case FTS_DNR, FTS_ERR, FTS_NS:
-                self.report(path, Errno(rawValue: entry.pointee.fts_errno))
+                unsafe self.report(path, Errno(rawValue: entry.pointee.fts_errno))
 
             default:
                 // FTS_D (pre-order), FTS_DP (post-order), FTS_DOT, and non-regular files, named or found — skip.
@@ -129,13 +131,13 @@ final class FileWalker: Sequence, IteratorProtocol {
         guard !roots.isEmpty else {
             return nil
         }
-        var argv = roots.map { strdup($0) } + [nil]
+        var argv = unsafe roots.map { unsafe strdup($0) } + [nil]
         defer {
-            for path in argv {
-                free(path)
+            for unsafe path in unsafe argv {
+                unsafe free(path)
             }
         }
-        return fts_open(&argv, options, sorted ? fashion_fts_compare : nil)
+        return unsafe fts_open(&argv, options, sorted ? fashion_fts_compare : nil)
     }
 
     /**
@@ -153,7 +155,7 @@ final class FileWalker: Sequence, IteratorProtocol {
         var info = stat()
         guard
             trimmed.count < path.count,
-            stat(path, &info) == 0,
+            unsafe stat(path, &info) == 0,
             info.st_mode & S_IFMT == S_IFDIR
         else {
             return path

@@ -149,15 +149,15 @@ struct Signer {
         // the attributes are read from the message the decoder verified.
         let cms = DER.message(of: cms)
         var created: CMSDecoder?
-        guard CMSDecoderCreate(&created) == errSecSuccess, let decoder = created,
-              cms.withUnsafeBytes({ $0.baseAddress.map { CMSDecoderUpdateMessage(decoder, $0, cms.count) } ?? errSecParam }) == errSecSuccess,
+        guard unsafe CMSDecoderCreate(&created) == errSecSuccess, let decoder = created,
+              Self.update(decoder, with: cms) == errSecSuccess,
               CMSDecoderSetDetachedContent(decoder, directory as CFData) == errSecSuccess,
               CMSDecoderFinalizeMessage(decoder) == errSecSuccess
         else {
             throw .undecodable
         }
         var signers = 0
-        guard CMSDecoderGetNumSigners(decoder, &signers) == errSecSuccess, signers > 0 else {
+        guard unsafe CMSDecoderGetNumSigners(decoder, &signers) == errSecSuccess, signers > 0 else {
             throw .unsigned
         }
         // "CMS has %zu signers, expected exactly one": Security's verifySignature takes no other count.
@@ -169,7 +169,7 @@ struct Signer {
         var built: SecTrust?
         guard
             let policy = SecPolicyCreateWithProperties(kSecPolicyAppleCodeSigning, nil),
-            CMSDecoderCopySignerStatus(decoder, 0, [policy] as CFArray, false, &status, &built, nil) == errSecSuccess
+            unsafe CMSDecoderCopySignerStatus(decoder, 0, [policy] as CFArray, false, &status, &built, nil) == errSecSuccess
         else {
             throw .undecodable
         }
@@ -196,7 +196,7 @@ struct Signer {
         }
 
         var time: CFAbsoluteTime = 0
-        self.signingTime = CMSDecoderCopySignerSigningTime(decoder, 0, &time) == errSecSuccess ? Date(timeIntervalSinceReferenceDate: time) : nil
+        self.signingTime = unsafe CMSDecoderCopySignerSigningTime(decoder, 0, &time) == errSecSuccess ? Date(timeIntervalSinceReferenceDate: time) : nil
         guard evaluatingChain else {
             self.timestamp = nil
             self.chain = []
@@ -213,7 +213,7 @@ struct Signer {
             SecTrustSetVerifyDate(trust, date as CFDate)
         }
         var error: CFError?
-        if !SecTrustEvaluateWithError(trust, &error) {
+        if unsafe !SecTrustEvaluateWithError(trust, &error) {
             // Security's validateDirectory tries again with expiry allowed when that is the failure and no secure
             // timestamp vouches for the date, then refuses what it allowed under CS_ENFORCE_EXPIRATION.
             let reason = error.map { ($0 as Error).localizedDescription } ?? "not trusted"
@@ -224,7 +224,7 @@ struct Signer {
                 throw .expired(reason)
             }
             SecTrustSetOptions(trust, [.allowExpired, .allowExpiredRoot, .implicitAnchors])
-            guard SecTrustEvaluateWithError(trust, &error) else {
+            guard unsafe SecTrustEvaluateWithError(trust, &error) else {
                 throw .chain(error.map { ($0 as Error).localizedDescription } ?? reason)
             }
         }
@@ -276,14 +276,14 @@ struct Signer {
         var status = CMSSignerStatus.unsigned
         var built: SecTrust?
         guard
-            CMSDecoderCreate(&created) == errSecSuccess, let decoder = created,
-            token.withUnsafeBytes({ $0.baseAddress.map { CMSDecoderUpdateMessage(decoder, $0, token.count) } ?? errSecParam }) == errSecSuccess,
+            unsafe CMSDecoderCreate(&created) == errSecSuccess, let decoder = created,
+            Self.update(decoder, with: token) == errSecSuccess,
             CMSDecoderFinalizeMessage(decoder) == errSecSuccess,
-            CMSDecoderCopyContent(decoder, &content) == errSecSuccess, let info = content as Data?,
+            unsafe CMSDecoderCopyContent(decoder, &content) == errSecSuccess, let info = content as Data?,
             let imprinted = Self.tstInfo(info), imprinted.digest.digest(signature) == imprinted.imprint,
             CMSDecoderSetDetachedContent(decoder, info as CFData) == errSecSuccess,
             let policy = SecPolicyCreateWithProperties(kSecPolicyAppleTimeStamping, nil),
-            CMSDecoderCopySignerStatus(decoder, 0, [policy] as CFArray, false, &status, &built, nil) == errSecSuccess,
+            unsafe CMSDecoderCopySignerStatus(decoder, 0, [policy] as CFArray, false, &status, &built, nil) == errSecSuccess,
             status == .valid, let trust = built
         else {
             return nil
@@ -297,6 +297,13 @@ struct Signer {
             return nil
         }
         return Timestamp(date: imprinted.date, chain: SecTrustCopyCertificateChain(trust) as? [SecCertificate] ?? [])
+    }
+
+    /// Feed `decoder` the whole of `message`: `CMSDecoderUpdateMessage`, which reads the bytes it is told are there.
+    private static func update(_ decoder: CMSDecoder, with message: Data) -> OSStatus {
+        unsafe message.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) -> OSStatus in
+            unsafe buffer.baseAddress.map { unsafe CMSDecoderUpdateMessage(decoder, $0, buffer.count) } ?? errSecParam
+        }
     }
 
     /**
@@ -348,7 +355,7 @@ struct Signer {
                 continue
             }
             if parts[0].content == Self.hashAgilityType, let plist = values.first.flatMap(DER.octets(of:)) {
-                let hashes = (try? PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any])?["cdhashes"] as? [Data]
+                let hashes = (try? unsafe PropertyListSerialization.propertyList(from: plist, format: nil) as? [String: Any])?["cdhashes"] as? [Data]
                 cdhashes = hashes ?? []
             } else if parts[0].content == Self.hashAgilityV2Type {
                 var named: [HashType: Data] = [:]

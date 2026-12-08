@@ -27,7 +27,7 @@ extension CDHashError: LocalizedError {
         case let .truncatedCodeSignatureSuperblob(signatureSize):
             "Invalid Mach-O: code signature is only \(String(signatureSize, pluralizing: "byte")); an embedded signature header requires 12"
         case let .invalidCodeSignatureMagic(magic):
-            "Invalid Mach-O: code signature has invalid magic \(String(format: "0x%08x", magic))"
+            "Invalid Mach-O: code signature has invalid magic \(magic.hex(digits: 8))"
         case let .invalidCodeSignatureSuperblobLength(length, signatureSize):
             "Invalid Mach-O: code signature declares a \(length)-byte superblob inside a \(signatureSize)-byte signature"
         case let .codeSignatureTooLarge(length, limit):
@@ -732,29 +732,29 @@ extension MachO {
      Stream the first `limit` bytes of the image through `body` a page at a time, the last page shorter: what each code
      slot hashes. A page cut by the end of a chunk waits for the rest of it.
      */
-    fileprivate func forEachPage(upTo limit: Int, pageSize: Int, _ body: (UnsafeRawBufferPointer) -> Void) throws {
+    fileprivate func forEachPage(upTo limit: Int, pageSize: Int, _ body: (Data) -> Void) throws {
         var partial = Data()
         try self.stream(0 ..< limit) { chunk in
             var chunk = chunk
             if !partial.isEmpty {
                 let fill = min(pageSize - partial.count, chunk.count)
-                partial.append(contentsOf: chunk.prefix(fill))
-                chunk = UnsafeRawBufferPointer(rebasing: chunk.dropFirst(fill))
+                partial.append(chunk.prefix(fill))
+                chunk = chunk.dropFirst(fill)
                 guard partial.count == pageSize else {
                     return
                 }
-                partial.withUnsafeBytes(body)
+                body(partial)
                 partial.removeAll(keepingCapacity: true)
             }
             while chunk.count >= pageSize {
-                body(UnsafeRawBufferPointer(rebasing: chunk.prefix(pageSize)))
-                chunk = UnsafeRawBufferPointer(rebasing: chunk.dropFirst(pageSize))
+                body(chunk.prefix(pageSize))
+                chunk = chunk.dropFirst(pageSize)
             }
-            partial.append(contentsOf: chunk)
+            partial.append(chunk)
         }
         // The last page, shorter than the others.
         if !partial.isEmpty {
-            partial.withUnsafeBytes(body)
+            body(partial)
         }
     }
 
@@ -796,7 +796,7 @@ extension MachO {
         // Security reads the 64-bit fields of a 64-bit image's segment command whatever the command's kind: of a
         // 56-byte LC_SEGMENT, the bytes its protections and section count hold, which `findSegment` has required.
         if self.is64 {
-            return text.data.withUnsafeBytes { ExecSeg(base: $0.loadUnaligned(fromByteOffset: 40, as: UInt64.self), limit: $0.loadUnaligned(fromByteOffset: 48, as: UInt64.self)) }
+            return ExecSeg(base: text.data.loadUnaligned(fromByteOffset: 40, as: UInt64.self), limit: text.data.loadUnaligned(fromByteOffset: 48, as: UInt64.self))
         }
 
         return text.payload(as: segment_command.self).map { ExecSeg(base: UInt64($0.fileoff), limit: UInt64($0.filesize)) } ?? ExecSeg(base: 0, limit: 0)
@@ -844,13 +844,13 @@ extension MachO {
                 continue
             }
 
-            let (offset, size): (UInt64, UInt64) = text.data.withUnsafeBytes { raw in
-                if self.is64 {
-                    let entry = raw.loadUnaligned(fromByteOffset: at, as: section_64.self)
-                    return (UInt64(entry.offset), entry.size)
-                }
-                let entry = raw.loadUnaligned(fromByteOffset: at, as: section.self)
-                return (UInt64(entry.offset), UInt64(entry.size))
+            let (offset, size): (UInt64, UInt64)
+            if self.is64 {
+                let entry = text.data.loadUnaligned(fromByteOffset: at, as: section_64.self)
+                (offset, size) = (UInt64(entry.offset), entry.size)
+            } else {
+                let entry = text.data.loadUnaligned(fromByteOffset: at, as: section.self)
+                (offset, size) = (UInt64(entry.offset), UInt64(entry.size))
             }
             guard
                 offset <= UInt64(self.length),
@@ -863,7 +863,7 @@ extension MachO {
                 var hashers = hashTypes.map { ($0, $0.hasher()) }
                 try self.stream(Int(offset) ..< Int(offset + size)) { chunk in
                     for index in hashers.indices {
-                        hashers[index].1.update(bufferPointer: chunk)
+                        hashers[index].1.update(data: chunk)
                     }
                 }
                 return Dictionary(uniqueKeysWithValues: hashers.map { ($0, Data($1.finalize())) })
@@ -1014,7 +1014,9 @@ struct EmbeddedCodeDirectory {
             return nil
         }
 
-        let (hashSize, rawHashType, pageSizeLog) = blob.withUnsafeBytes { (raw: UnsafeRawBufferPointer) -> (Int, UInt8, UInt8) in (Int(raw[36]), raw[37], raw[39]) }
+        let hashSize = Int(blob.loadUnaligned(fromByteOffset: 36, as: UInt8.self))
+        let rawHashType = blob.loadUnaligned(fromByteOffset: 37, as: UInt8.self)
+        let pageSizeLog = blob.loadUnaligned(fromByteOffset: 39, as: UInt8.self)
         guard
             let hashType = HashType(rawValue: rawHashType),
             hashType.slotSize == hashSize
@@ -1139,11 +1141,8 @@ struct EmbeddedCodeDirectory {
      The slot must be one the directory has: its bytes are then inside the directory (`init`).
      */
     func write(_ hash: Data, toSlot slot: Int, of copy: inout Data) {
-        let size = self.hashType.slotSize
-        let offset = self.hashOffset + slot * size
-        copy.withUnsafeMutableBytes { bytes in
-            UnsafeMutableRawBufferPointer(rebasing: bytes[offset ..< offset + size]).copyBytes(from: hash)
-        }
+        let start = copy.startIndex + self.hashOffset + slot * self.hashType.slotSize
+        copy.replaceSubrange(start ..< start + hash.count, with: hash)
     }
 }
 
@@ -1201,13 +1200,13 @@ private struct SlotValidator {
     }
 
     /// Feed the code from `offset` on.
-    mutating func update(_ chunk: UnsafeRawBufferPointer) {
+    mutating func update(_ chunk: Data) {
         var chunk = chunk
         while self.checking, !chunk.isEmpty {
             let page = min(self.pageSize, self.limit - (self.offset - self.filled))
             let count = min(page - self.filled, chunk.count)
-            self.hasher.update(bufferPointer: UnsafeRawBufferPointer(rebasing: chunk.prefix(count)))
-            chunk = UnsafeRawBufferPointer(rebasing: chunk.dropFirst(count))
+            self.hasher.update(data: chunk.prefix(count))
+            chunk = chunk.dropFirst(count)
             self.offset += count
             self.filled += count
             if self.filled == page {
@@ -1433,17 +1432,13 @@ enum HashType: UInt8 {
 }
 
 private extension Data {
-    mutating func appendBigEndian(_ value: some FixedWidthInteger) {
-        Swift.withUnsafeBytes(of: value.bigEndian) { append(contentsOf: $0) }
-    }
-
     /// The big-endian integer at `offset`, counted from the first byte.
     func bigEndianUInt32(at offset: Int) -> UInt32 {
-        self.withUnsafeBytes { UInt32(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt32.self)) }
+        UInt32(bigEndian: self.loadUnaligned(fromByteOffset: offset, as: UInt32.self))
     }
 
     /// The big-endian integer at `offset`, counted from the first byte.
     func bigEndianUInt64(at offset: Int) -> UInt64 {
-        self.withUnsafeBytes { UInt64(bigEndian: $0.loadUnaligned(fromByteOffset: offset, as: UInt64.self)) }
+        UInt64(bigEndian: self.loadUnaligned(fromByteOffset: offset, as: UInt64.self))
     }
 }

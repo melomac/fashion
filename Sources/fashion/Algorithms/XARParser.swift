@@ -75,22 +75,17 @@ enum XARParser {
             throw XARError.headerTooShort
         }
 
-        let magic = data.withUnsafeBytes { ptr in
-            UInt32(bigEndian: ptr.loadUnaligned(as: UInt32.self))
-        }
-        guard magic == self.XAR_MAGIC else {
+        guard UInt32(bigEndian: data.loadUnaligned(as: UInt32.self)) == self.XAR_MAGIC else {
             throw XARError.invalidMagic
         }
 
-        let header = data.withUnsafeBytes { ptr in
-            XARHeader(
-                headerSize: UInt16(bigEndian: ptr.loadUnaligned(fromByteOffset: 4, as: UInt16.self)),
-                version: UInt16(bigEndian: ptr.loadUnaligned(fromByteOffset: 6, as: UInt16.self)),
-                compressedTocLength: UInt64(bigEndian: ptr.loadUnaligned(fromByteOffset: 8, as: UInt64.self)),
-                uncompressedTocLength: UInt64(bigEndian: ptr.loadUnaligned(fromByteOffset: 16, as: UInt64.self)),
-                checksumAlgorithm: UInt32(bigEndian: ptr.loadUnaligned(fromByteOffset: 24, as: UInt32.self)),
-            )
-        }
+        let header = XARHeader(
+            headerSize: UInt16(bigEndian: data.loadUnaligned(fromByteOffset: 4, as: UInt16.self)),
+            version: UInt16(bigEndian: data.loadUnaligned(fromByteOffset: 6, as: UInt16.self)),
+            compressedTocLength: UInt64(bigEndian: data.loadUnaligned(fromByteOffset: 8, as: UInt64.self)),
+            uncompressedTocLength: UInt64(bigEndian: data.loadUnaligned(fromByteOffset: 16, as: UInt64.self)),
+            checksumAlgorithm: UInt32(bigEndian: data.loadUnaligned(fromByteOffset: 24, as: UInt32.self)),
+        )
 
         // The XAR spec fixes the header at 28 bytes; a smaller value would place the TOC inside the header.
         guard header.headerSize >= 28 else {
@@ -150,12 +145,12 @@ enum XARParser {
      within the range, and `limit` bytes of output throw `tocTooLarge`. Bytes after the end of the stream are ignored.
      */
     private static func inflate(_ file: File, range: Range<Int>, limit: Int) throws -> Data? {
-        var stream = z_stream()
-        guard inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
+        var stream = unsafe z_stream()
+        guard unsafe inflateInit_(&stream, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)) == Z_OK else {
             return nil
         }
         defer {
-            inflateEnd(&stream)
+            unsafe inflateEnd(&stream)
         }
 
         var output = Data()
@@ -165,37 +160,37 @@ enum XARParser {
         while status == Z_OK, offset < range.upperBound {
             let chunk = try file.read(at: offset, count: min(File.chunkSize, range.upperBound - offset))
             offset += chunk.count
-            try chunk.withUnsafeBytes { bytes in
-                stream.next_in = UnsafeMutablePointer(mutating: bytes.baseAddress?.assumingMemoryBound(to: Bytef.self))
-                stream.avail_in = uInt(bytes.count)
+            try unsafe chunk.withUnsafeBytes { bytes in
+                unsafe stream.next_in = UnsafeMutablePointer(mutating: bytes.baseAddress?.assumingMemoryBound(to: Bytef.self))
+                unsafe stream.avail_in = uInt(bytes.count)
                 repeat {
                     // Room for what comes, a chunk at a time, up to the limit.
-                    let produced = Int(stream.total_out)
+                    let produced = unsafe Int(stream.total_out)
                     if produced == output.count {
                         guard produced < limit else {
                             throw XARError.tocTooLarge(limit: limit)
                         }
                         output.count = min(produced + File.chunkSize, limit)
                     }
-                    status = output.withUnsafeMutableBytes { buffer in
-                        stream.next_out = buffer.baseAddress!.advanced(by: produced).assumingMemoryBound(to: Bytef.self)
-                        stream.avail_out = uInt(buffer.count - produced)
-                        return zlib.inflate(&stream, Z_NO_FLUSH)
+                    status = unsafe output.withUnsafeMutableBytes { buffer in
+                        unsafe stream.next_out = buffer.baseAddress!.advanced(by: produced).assumingMemoryBound(to: Bytef.self)
+                        unsafe stream.avail_out = uInt(buffer.count - produced)
+                        return unsafe zlib.inflate(&stream, Z_NO_FLUSH)
                     }
                     // The chunk of input filled the room to the byte. The call made once the room grew has
                     // nothing to read and nothing left to write, and zlib answers Z_BUF_ERROR: no progress. That
                     // is no end of the stream: the next chunk is read.
-                    if status == Z_BUF_ERROR, stream.avail_in == 0 {
+                    if status == Z_BUF_ERROR, unsafe stream.avail_in == 0 {
                         status = Z_OK
                         break
                     }
-                } while status == Z_OK && (stream.avail_in > 0 || stream.avail_out == 0)
+                } while unsafe status == Z_OK && (stream.avail_in > 0 || stream.avail_out == 0)
             }
         }
 
         guard status == Z_STREAM_END else {
             return nil
         }
-        return output.prefix(Int(stream.total_out))
+        return unsafe output.prefix(Int(stream.total_out))
     }
 }

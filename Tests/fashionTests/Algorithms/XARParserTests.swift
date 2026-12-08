@@ -210,23 +210,23 @@ final class XARParserTests: XCTestCase {
         }
         /// `data` packed as a raw deflate stream, flushed to a byte and not ended.
         func packed(_ data: Data) -> Data {
-            var stream = z_stream()
-            XCTAssertEqual(deflateInit2_(&stream, 9, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)), Z_OK)
+            var stream = unsafe z_stream()
+            XCTAssertEqual(unsafe deflateInit2_(&stream, 9, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY, ZLIB_VERSION, Int32(MemoryLayout<z_stream>.size)), Z_OK)
             defer {
-                deflateEnd(&stream)
+                unsafe deflateEnd(&stream)
             }
-            var output = Data(count: Int(deflateBound(&stream, uLong(data.count))) + 16)
-            let count = output.count
-            data.withUnsafeBytes { source in
-                output.withUnsafeMutableBytes { destination in
-                    stream.next_in = UnsafeMutablePointer(mutating: source.baseAddress!.assumingMemoryBound(to: Bytef.self))
-                    stream.avail_in = uInt(data.count)
-                    stream.next_out = destination.baseAddress!.assumingMemoryBound(to: Bytef.self)
-                    stream.avail_out = uInt(count)
-                    XCTAssertEqual(deflate(&stream, Z_SYNC_FLUSH), Z_OK)
+            var output = unsafe Data(count: Int(deflateBound(&stream, uLong(data.count))) + 16)
+            let status = unsafe data.withUnsafeBytes { (source: UnsafeRawBufferPointer) -> Int32 in
+                unsafe output.withUnsafeMutableBytes { (destination: UnsafeMutableRawBufferPointer) -> Int32 in
+                    unsafe stream.next_in = UnsafeMutablePointer(mutating: source.baseAddress!.assumingMemoryBound(to: Bytef.self))
+                    unsafe stream.avail_in = uInt(source.count)
+                    unsafe stream.next_out = destination.baseAddress!.assumingMemoryBound(to: Bytef.self)
+                    unsafe stream.avail_out = uInt(destination.count)
+                    return unsafe deflate(&stream, Z_SYNC_FLUSH)
                 }
             }
-            return output.prefix(Int(stream.total_out))
+            XCTAssertEqual(status, Z_OK)
+            return unsafe output.prefix(Int(stream.total_out))
         }
 
         // The spaces pack to a few bytes: stored blocks of their length less what they packed to, five bytes of
@@ -244,7 +244,7 @@ final class XARParserTests: XCTestCase {
         let tail = Data(repeating: UInt8(ascii: "y"), count: 1000)
         let plain = Data(repeating: 0x20, count: spaces) + filler + tail
         var toc = Data([0x78, 0x01]) + head + fill + stored(tail, size: 0xffff, final: true)
-        toc.appendUInt32BE(plain.withUnsafeBytes { UInt32(adler32(1, $0.baseAddress!.assumingMemoryBound(to: Bytef.self), uInt(plain.count))) })
+        toc.appendUInt32BE(adler32(of: plain))
 
         let file = try File(data: xarArchive(toc: toc, size: plain.count))
         XCTAssertEqual(try XARParser.hashToc(file, algorithm: .sha256, decompress: true), try ByteHash.sha256.digest(plain))
@@ -262,7 +262,7 @@ final class XARParserTests: XCTestCase {
             try? FileManager.default.removeItem(at: url)
         }
         let file = try File(path: url.path())
-        XCTAssertEqual(truncate(url.path(), off_t(28 + File.chunkSize)), 0)
+        XCTAssertEqual(unsafe truncate(url.path(), off_t(28 + File.chunkSize)), 0)
 
         XCTAssertEqual(try XARParser.hashToc(file, algorithm: .sha256, decompress: true), try ByteHash.sha256.digest(toc))
     }
