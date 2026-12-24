@@ -1230,7 +1230,8 @@ final class VerifierTests: XCTestCase {
 
     /**
      Who signed, as `Signer` has it: a certificate outside Apple's chains, which codesign and the kernel take and
-     Gatekeeper refuses; a code directory altered after signing; a CMS blob behind a directory flagged ad hoc; and
+     Gatekeeper refuses; a code directory altered after signing; a CMS blob behind a directory flagged ad hoc; a CMS
+     blob of two signers, or with content of its own, which Security refuses; and
      entitlements AMFI reserves, under an ad-hoc signature. The certificate and the CMS blob come from the system's
      openssl, over the code directory `codesign -s -` wrote with its ad-hoc flag cleared, in the room `--signature-size`
      left for them.
@@ -1296,6 +1297,36 @@ final class VerifierTests: XCTestCase {
             XCTAssertFalse(try execute("/usr/bin/codesign", ["--verify", (directory / "doubled").path]))
         }
         XCTAssertEqual(try CDHash.hash(fixture: embedded(directoryBlob, doubled)).embedded.map(\.invalid), [true])
+        // A code signature's content is detached: the CMS blob holds none. When the blob does hold content, the
+        // decoder verifies the signature over that content, and does not read the directory.
+        //
+        // Three blobs are signed with content attached:
+        //
+        //   attached content          the decoder verifies over   Security, macOS 27.3.1 on
+        //   -----------------------   -------------------------   --------------------------------------------
+        //   the directory itself      the attached copy           "CMS has attached content": refused
+        //   bytes that are not it     those bytes                 "CMS has attached content": refused
+        //   no bytes                  the directory, detached     refused: the signature is over no bytes
+        //
+        // The second blob is a signature made over other bytes, then put behind this directory.
+        // In macOS 27.2, verifySignature does not ask the decoder for the content. This was read in the code of
+        // its Security framework. It was not tried on a 27.2 machine.
+        let carried = ": the CMS signature carries its own content, and the decoder verifies it over that content, not over the sha256 code directory: Security refuses it from macOS 27.3.1 on"
+        for (name, attached, expected) in [
+            ("attached", directoryBlob, carried),
+            ("grafted", Data("not a code directory".utf8), carried),
+            ("attached-empty", Data(), ": the CMS signature does not verify over the sha256 code directory"),
+        ] {
+            let (input, output) = (directory / "\(name).bin", directory / "\(name).der")
+            try attached.write(to: input)
+            try XCTSkipUnless(execute("/usr/bin/openssl", ["cms", "-sign", "-binary", "-nodetach", "-in", input.path, "-signer", certificate.path, "-inkey", key.path, "-outform", "DER", "-out", output.path]), "cannot sign")
+            let carrying = try embedded(directoryBlob, Data(contentsOf: output))
+            XCTAssertEqual(try self.verify(carrying, name, in: directory).lines, [expected], name)
+            XCTAssertEqual(try CDHash.hash(fixture: carrying).embedded.map(\.invalid), [true], name)
+            if #available(macOS 27.3.1, *) {
+                XCTAssertFalse(try execute("/usr/bin/codesign", ["--verify", (directory / name).path]), name)
+            }
+        }
         XCTAssertTrue(try execute("/usr/bin/codesign", ["--verify", (directory / "self-signed").path]))
 
         let plist = directory / "entitlements.plist"

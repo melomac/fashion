@@ -20,7 +20,8 @@ import Security
  ```text
   ContentInfo { contentType id-signedData, [0] SignedData {
       version, digestAlgorithms,
-      encapContentInfo { id-data }                        detached: the content is the code directory at slot 0
+      encapContentInfo { id-data }                        detached: the content is the code directory at slot 0;
+                                                          content held here instead is refused (`attachedContent`)
       [0] certificates                                    the chain as codesign embeds it, which the signature does not cover
       signerInfos SET { SignerInfo {
           version, sid { issuer, serialNumber }, digestAlgorithm,
@@ -43,6 +44,8 @@ struct Signer {
         case malformed(String)
         /// The CMS blob does not decode.
         case undecodable
+        /// The CMS blob holds content of its own. A code signature's content is detached: the blob must hold none.
+        case attachedContent
         /// The CMS blob carries no signer.
         case unsigned
         /// The CMS blob carries more signers than the one Security requires.
@@ -120,7 +123,8 @@ struct Signer {
 
     /**
      Verifies `cms` over `directory` as `SecStaticCode::verifySignature` does: the decoder takes the directory as the
-     detached content and the Apple code-signing policy, then the signer's hash-agility attributes must bind every
+     detached content, the message must hold no content of its own, and exactly one signer. The decoder then takes
+     the Apple code-signing policy, and the signer's hash-agility attributes must bind every
      directory the signature holds, `binding`, each with its full cdhash: the cdhashes plist lists their cdhashes
      truncated to 20 bytes, in the order of their hash types, and the v2 attribute names each by its digest
      algorithm with its cdhash, as many as there are directories, the `best` among them. A directory of truncated
@@ -155,6 +159,28 @@ struct Signer {
               CMSDecoderFinalizeMessage(decoder) == errSecSuccess
         else {
             throw .undecodable
+        }
+        // A code signature's content is detached. The CMS blob holds no content, and the decoder digests the
+        // code directory it was handed.
+        //
+        // A blob that does hold content is verified differently. The decoder digests that content as it reads
+        // it, and does not digest the directory. The signature then verifies over bytes the signer chose, and
+        // the code directory is not signed at all.
+        //
+        //   encapContentInfo         the decoder digests      CMSDecoderCopyContent gives
+        //   ----------------------   ----------------------   ---------------------------
+        //   no content               the detached content     nil
+        //   content of no bytes      the detached content     nil
+        //   content of some bytes    that content             the content
+        //
+        // Security's verifySignature refuses the third case from macOS 27.3.1 on: "CMS has attached content,
+        // expected detached content only". In macOS 27.2 it does not ask the decoder for the content.
+        var attached: CFData?
+        guard unsafe CMSDecoderCopyContent(decoder, &attached) == errSecSuccess else {
+            throw .undecodable
+        }
+        guard attached == nil else {
+            throw .attachedContent
         }
         var signers = 0
         guard unsafe CMSDecoderGetNumSigners(decoder, &signers) == errSecSuccess, signers > 0 else {

@@ -1383,7 +1383,8 @@ struct MachOVerifier {
        and their DER form, the launch and library constraints. The kernel checks the entitlements' slots, Security
        all of them, by its best directory;
      - entitlements that opt out of hardening;
-     - who signed, as `Signer` has it: a CMS blob that does not verify over the directory, a chain that ends
+     - who signed, as `Signer` has it: a CMS blob that does not verify over the directory, or that carries content
+       of its own and verifies over that, a chain that ends
        outside Apple's roots, which codesign and the kernel take and Gatekeeper refuses, a development or
        submission certificate, a Developer ID signature old enough to run without a ticket, a team identifier the
        developer's certificate does not bear, a CMS blob Security ignores behind an ad-hoc directory, and
@@ -1732,6 +1733,7 @@ struct MachOVerifier {
             let line = switch error {
             case let .malformed(fault): "a CMS signature with a length Security's decoder would take at its word, \(fault): it allocates what the length says as it streams"
             case .undecodable: "a CMS signature Security cannot decode"
+            case .attachedContent: "the CMS signature carries its own content, and the decoder verifies it over that content, not over \(type): Security refuses it from macOS 27.3.1 on"
             case .unsigned: "a CMS signature with no signer"
             case let .signers(count): "a CMS signature with \(count) signers, where Security requires exactly one, an invalid signature to it"
             case .invalidSignature: "the CMS signature does not verify over \(type)"
