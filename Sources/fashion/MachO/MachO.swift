@@ -80,10 +80,15 @@ struct MachO {
     /// The most bytes one read takes for a header and its load commands (4 KiB), which hold both for most images.
     static let headSize = 4096
     /**
-     The most bytes of load commands an image may declare (64 MiB), a limit of this tool's, as `maxSymbolNamesLength`
-     is: no loader has one, the kernel maps what `sizeofcmds` says, and the largest tables the toolchain writes are
-     some hundreds of kilobytes, where a crafted table of gigabytes would be read whole and walked into an array three
-     times its size.
+     The most bytes of load commands an image may declare: 64 MiB. The limit is this tool's own, as
+     `maxSymbolNamesLength` is.
+
+     - The kernel has no limit. It maps as many bytes as `sizeofcmds` gives.
+     - dyld has a limit from macOS 27.4 on, far above this one. `UnsafeHeader::isMachO` takes a file whose
+       `sizeofcmds` is 0x7fffffff or more for no Mach-O.
+
+     The largest tables the toolchain writes are some hundreds of kilobytes. A crafted table of gigabytes would be
+     read whole and walked into an array three times its size.
      */
     static let maxLoadCommandsSize = 64 << 20
     let loadCommands: [LoadCommand]
@@ -701,8 +706,13 @@ struct MachO {
 
      A `cmdsize` must hold the command's own header, as the kernel (`parse_machfile`) and dyld (`forEachLoadCommand`)
      require, where Security refuses zero alone and reads the next header inside a shorter command: a table of 4-byte
-     commands would make twice the commands of its bytes. `nextCommand` never checks the first command, which Security
-     then reads past its copy of the table when it overruns it: that is refused here too.
+     commands would make twice the commands of its bytes.
+
+     `nextCommand` does not check the first command. A first command that runs past the table is refused here.
+     Security's own handling changed:
+
+     - before macOS 27.3.1, Security read such a command beyond its copy of the table;
+     - from macOS 27.3.1 on, `MachOBase::initCommands` refuses it (`ENOEXEC`).
 
      The table is walked once to count its commands and judge it, then read into an array of that size: a crafted
      table of millions of commands costs their array and nothing more.
