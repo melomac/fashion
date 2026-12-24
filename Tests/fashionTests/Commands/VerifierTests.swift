@@ -1714,6 +1714,86 @@ final class VerifierTests: XCTestCase {
     }
 
     /**
+     An executable must be signed as a main binary. The flag is `CS_EXECSEG_MAIN_BINARY`, a bit of `execSegFlags`
+     in the code directory. Three readers treat it differently:
+
+     - the kernel reads the signature by its best directory, here the SHA-256 one;
+     - AMFI kills the executable at exec when that directory does not set the flag, from macOS 27.4 on ("is not
+       signed as a main binary");
+     - Security does not read the flag, so codesign verifies the signature.
+
+     A program is signed ad hoc with a SHA-1 and a SHA-256 directory. The flag is then cleared in one directory or
+     the other:
+
+     ```
+     flag cleared in                        verify     launch, macOS 27.4 on
+     ------------------------------------   --------   ---------------------------------
+     neither directory                      nothing    runs
+     the SHA-1 directory                    nothing    runs: the kernel does not read it
+     the SHA-256 directory                  the line   killed
+     the SHA-256 directory, set back to     nothing    runs: that version has no flag
+       version 0x20300
+     ```
+
+     Before macOS 27.4 all four run. The program is built for the machine's own CPU, so it launches without
+     Rosetta.
+     */
+    func testAnExecutableNotSignedAsAMainBinaryIsNamed() throws {
+#if arch(arm64)
+        let arch = "arm64"
+#else
+        let arch = "x86_64"
+#endif
+        let directory = try self.directory("main-binary")
+        let signed = directory / "signed"
+        try self.program(arch, in: directory).write(to: signed)
+        _ = try codesign(["-s", "-", "--digest-algorithm=sha1,sha256", signed.path])
+        let program = try Data(contentsOf: signed)
+        let image = try XCTUnwrap(MachO(File(data: program)))
+        let signature = try XCTUnwrap(image.findCodeSignature())
+        let blobs = try Self.blobs(of: image.signingData(signature))
+        let directories = blobs.filter { [0, 0x1000].contains($0.slot) }.compactMap(\.blob)
+        XCTAssertEqual(directories.map { $0[37] }, [1, 2], "SHA-1 in slot 0, SHA-256 in the first alternate slot")
+        // codesign sets the flag in every directory of an MH_EXECUTE. execSegFlags is 8 bytes at 0x50, big-endian:
+        // the flag is the lowest bit of the byte at 0x57.
+        XCTAssertEqual(directories.map { UInt32(bigEndian: $0.load(UInt32.self, at: 8)) >= 0x20400 && $0[0x57] & 1 == 1 }, [true, true])
+
+        /// `program` with `edit` applied to the code directory at `slot`.
+        func edited(_ slot: UInt32, _ edit: (inout Data) -> Void) -> Data {
+            Self.embedding(blobs.map { entry in
+                guard entry.slot == slot, var blob = entry.blob else {
+                    return entry
+                }
+                edit(&blob)
+                return (entry.slot, blob)
+            }, in: program, at: signature)
+        }
+        let line = ": the sha256 code directory does not flag a main binary (CS_EXECSEG_MAIN_BINARY), which AMFI kills the executable for from macOS 27.4 on"
+        let cases: [(name: String, data: Data, lines: [String], killed: Bool)] = [
+            ("flagged", program, [], false),
+            ("sha1", edited(0) { $0[0x57] &= ~1 }, [], false),
+            ("sha256", edited(0x1000) { $0[0x57] &= ~1 }, [line], true),
+            ("older", edited(0x1000) { $0[0x57] &= ~1; $0.store(UInt32(0x20300).bigEndian, at: 8) }, [], false),
+        ]
+        for entry in cases {
+            XCTAssertEqual(try self.verify(entry.data, entry.name, in: directory).lines, entry.lines, entry.name)
+            XCTAssertTrue(try execute("/usr/bin/codesign", ["--verify", (directory / entry.name).path]), "codesign verifies \(entry.name)")
+            XCTAssertEqual(try CDHash.hash(fixture: entry.data).map(\.invalid), [false], entry.name)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: (directory / entry.name).path)
+        }
+
+        // The launch. If the program does not launch as codesign signed it, the test stops here.
+        try XCTSkipUnless(execute((directory / "flagged").path, []), "cannot launch a program built here")
+        for entry in cases.dropFirst() {
+            if #available(macOS 27.4, *) {
+                XCTAssertEqual(try execute((directory / entry.name).path, []), !entry.killed, "\(entry.name) at launch")
+            } else {
+                XCTAssertTrue(try execute((directory / entry.name).path, []), "\(entry.name) runs before macOS 27.4")
+            }
+        }
+    }
+
+    /**
      A universal file whose magic is in the other byte order, its table big-endian as ever, is one to Security,
      which takes the magic either way, and to nothing else: `codesign -dv` reads `/bin/ls` so changed, `lipo`
      calls it no Mach-O, and the kernel and dyld take the big-endian magic alone. It is read here as Security

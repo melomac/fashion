@@ -1378,6 +1378,7 @@ struct MachOVerifier {
      - for each directory: the first page of code that does not hash to it (`validateExecutable`); a code limit
        short of the signature's offset, which leaves the pages before it unsigned (the kernel's `csb_end_offset`),
        or past it; a scatter vector, which Security does not read; a page size the kernel refuses;
+     - an executable whose best directory does not flag a main binary, which AMFI kills at exec;
      - no CMS blob behind a directory not flagged ad hoc;
      - a special slot that does not seal the blob it should: the requirements, the top directory, the entitlements
        and their DER form, the launch and library constraints. The kernel checks the entitlements' slots, Security
@@ -1449,6 +1450,17 @@ struct MachOVerifier {
             if directory.hashType == .sha512 {
                 found.append("\(type) is of a hash type the kernel does not know: Security reads the signature by it, the kernel refuses the signature")
             }
+        }
+
+        // An executable must be signed as a main binary. The flag is read from the directory the kernel reads the
+        // signature by.
+        //
+        // - AMFI kills the executable at exec when that directory does not set the flag, from macOS 27.4 on
+        //   (`_cred_label_update_execve`: "is not signed as a main binary").
+        // - A directory older than version 0x20400 has no such flag. AMFI lets it run.
+        // - Security does not read the flag. codesign verifies the signature either way.
+        if image.filetype == UInt32(MH_EXECUTE), best.mainBinary == false {
+            found.append("the \(best.hashType.name) code directory does not flag a main binary (CS_EXECSEG_MAIN_BINARY), which AMFI kills the executable for from macOS 27.4 on")
         }
 
         found += Self.kernelIndexAnomalies(of: superblob)

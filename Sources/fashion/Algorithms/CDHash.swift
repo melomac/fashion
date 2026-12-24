@@ -913,6 +913,8 @@ extension MachO {
     static let csmagicBlobWrapper: UInt32 = 0xfade_0b01
     /// `CS_ADHOC`: a directory signed by no one, which Security takes without a CMS blob.
     static let csAdhoc: UInt32 = 0x2
+    /// `CS_EXECSEG_MAIN_BINARY`, a bit of a code directory's `execSegFlags`. It marks the code of a program.
+    static let csExecSegMainBinary: UInt64 = 0x1
 
     /// Filetypes codesign signs as Mach-O code; it signs any other one as a generic file (`Format=generic`).
     static let codeFiletypes = [
@@ -961,6 +963,18 @@ struct EmbeddedCodeDirectory {
     let pageSizeLog: UInt8
     /// The team identifier the signer wrote, nil when none or before version 0x20200 held one.
     let teamID: String?
+    /**
+     Whether the directory flags its code as a main binary, the code of a program.
+
+     The flag is `CS_EXECSEG_MAIN_BINARY`, bit 0 of `execSegFlags`. The field exists from version 0x20400 on.
+     The value is nil for an older directory.
+
+     - codesign sets the flag for an `MH_EXECUTE`, and for no other file type.
+     - AMFI reads the flag the same way: the version first, then the bit (`csblobHasExecSegFlags`,
+       `csblobDeclaresMainBinary`).
+     - Security does not read it.
+     */
+    let mainBinary: Bool?
 
     /**
      A code directory Security accepts, with the checks `SecStaticCode::loadCodeDirectories` makes: its header holds
@@ -983,7 +997,7 @@ struct EmbeddedCodeDirectory {
       +0x30 | teamOffset (4)           | spare3 (4)           |  teamOffset from 0x20200, spare3 from 0x20300
       +0x38 | codeLimit64 (8)                                 |  from 0x20300, read when it is not 0
       +0x40 | execSegBase (8) | execSegLimit (8) |            |  from 0x20400
-            |   execSegFlags (8)                              |
+            |   execSegFlags (8)                              |  CS_EXECSEG_MAIN_BINARY 0x1 among them
       +0x58 | runtime (4)              | preEncryptOffset (4) |  from 0x20500; the header ends at 0x60
             +-------------------------------------------------+
             | identifier, NUL-terminated, at identOffset      |
@@ -1106,6 +1120,7 @@ struct EmbeddedCodeDirectory {
         self.pageSizeLog = pageSizeLog
         let teamOffset = version >= 0x20200 ? Int(blob.bigEndianUInt32(at: 48)) : 0
         self.teamID = teamOffset == 0 ? nil : String(decoding: blob.bytes(in: teamOffset ..< length).prefix { $0 != 0 }, as: UTF8.self)
+        self.mainBinary = version >= 0x20400 ? blob.bigEndianUInt64(at: 80) & MachO.csExecSegMainBinary != 0 : nil
     }
 
     /// Special slot `-slot`'s hash, nil when the directory has fewer special slots than that.
